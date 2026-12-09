@@ -15,7 +15,7 @@
 
 namespace fs = std::filesystem;
 
-const char* const kTabNames[TabCount] = {"Overview", "Layout", "Schedule", "Forecast", "Constraints", "Compare", "Data"};
+const char* const kTabNames[TabCount] = {"Overview", "My farm", "Layout", "Schedule", "Forecast", "Farm rules", "Compare & optimize", "Farm data"};
 
 // ---- helpers ----------------------------------------------------------------------------------------------------------
 
@@ -83,13 +83,79 @@ void cropLabel(int cropId, const std::string& name, bool dim) {
 
 bool needResult(const AppState& s) {
     if (s.hasResult) return false;
-    ImGui::TextDisabled("%s", s.running ? "Running the plan..." : "Press Optimize to see this tab.");
+    ImGui::TextDisabled("%s", s.running ? "Working out your plan..." : "Press Re-plan with my methods to see this page.");
     return true;
 }
 
 void setStatus(AppState& s, const std::string& text, bool isError) {
     s.status = text;
     s.statusIsError = isError;
+}
+
+const char* friendly(ForecastMethod method) {
+    switch (method) {
+        case ForecastMethod::Auto: return "Automatic (most accurate per crop)";
+        case ForecastMethod::SeasonalNaive: return "Same as last year";
+        case ForecastMethod::MovingAverage: return "Recent average";
+        case ForecastMethod::Ses: return "Smoothed average";
+        case ForecastMethod::HoltWinters: return "Trend + season";
+    }
+    return "?";
+}
+
+const char* friendly(KnapsackAlgo algo) {
+    switch (algo) {
+        case KnapsackAlgo::Greedy: return "Quick pick";
+        case KnapsackAlgo::Dp: return "Full table";
+        case KnapsackAlgo::BranchAndBound: return "Smart search";
+    }
+    return "?";
+}
+
+const char* friendly(PackAlgo algo) {
+    switch (algo) {
+        case PackAlgo::FirstFitDecreasing: return "First fit";
+        case PackAlgo::BestFitDecreasing: return "Best fit";
+        case PackAlgo::Genetic: return "Evolution search";
+    }
+    return "?";
+}
+
+const char* friendly(SchedAlgo algo) {
+    switch (algo) {
+        case SchedAlgo::Edf: return "Earliest due first";
+        case SchedAlgo::EdfLookahead: return "Earliest due, protect contracts";
+        case SchedAlgo::Exact: return "Try every option";
+    }
+    return "?";
+}
+
+const char* friendlyMethod(const std::string& coreName, const std::string& stage) {
+    for (ForecastMethod m : {ForecastMethod::Auto, ForecastMethod::SeasonalNaive, ForecastMethod::MovingAverage, ForecastMethod::Ses, ForecastMethod::HoltWinters})
+        if (coreName == name(m)) return friendly(m);
+    for (KnapsackAlgo a : {KnapsackAlgo::Greedy, KnapsackAlgo::Dp, KnapsackAlgo::BranchAndBound})
+        if (coreName == name(a)) return friendly(a);
+    for (PackAlgo a : {PackAlgo::FirstFitDecreasing, PackAlgo::BestFitDecreasing, PackAlgo::Genetic})
+        if (coreName == name(a)) return friendly(a);
+    for (SchedAlgo a : {SchedAlgo::Edf, SchedAlgo::EdfLookahead, SchedAlgo::Exact})   // "exact" is a colouring name too
+        if (coreName == name(a) && (a != SchedAlgo::Exact || stage == "Scheduling")) return friendly(a);
+    if (coreName == "Welsh-Powell") return "Busiest crop first";
+    if (coreName == "DSATUR") return "Most limited crop first";
+    if (coreName == "exact") return "Check every way";
+    return coreName.c_str();
+}
+
+const char* friendlyStage(const std::string& stage) {
+    if (stage == "Forecast") return "Sales forecast";
+    if (stage == "Colouring") return "Farm rules check";
+    if (stage == "Crop selection") return "Choosing crops";
+    if (stage == "Packing") return "Placing trays";
+    if (stage == "Scheduling") return "Planting calendar";
+    return stage.c_str();
+}
+
+double trayWeekCost(const Crop& c, const Resources& cost) {
+    return c.trayCost / c.cycleWeeks + c.laborPerWeek * cost.labor + c.waterPerWeek * cost.water + c.nutrientPerWeek * cost.nutrient + c.energyPerWeek * cost.energy;
 }
 
 // ---- state ------------------------------------------------------------------------------------------------------------
@@ -215,6 +281,8 @@ static std::vector<PackerRow> comparePackers(const Scenario& scenario, const Pla
 }
 
 static void startRun(AppState& s) {
+    s.hasOptimize = false;   // their numbers belong to the plan before this run
+    s.hasProfits = false;
     s.dirty = false;
     s.requestRun = false;
     s.running = true;
@@ -232,6 +300,140 @@ void startPackers(AppState& s) {
     if (s.packing || !s.hasResult) return;
     s.packing = true;
     s.pendingPackers = std::async(std::launch::async, [scenario = s.planned, result = s.result] { return comparePackers(scenario, result); });
+}
+
+// ---- Optimize ---------------------------------------------------------------------------------------------------------
+
+namespace {
+
+// What makes a row better in its stage, most important first: a column and +1 when higher is better, -1 when lower is.
+std::vector<std::pair<size_t, int>> rankingOf(const std::string& stage) {
+    if (stage == "Forecast") return {{1, -1}};                       // lowest average error
+    if (stage == "Colouring") return {{0, -1}, {1, +1}, {3, -1}};    // fewest groups, proven, faster
+    if (stage == "Crop selection") return {{0, +1}, {5, +1}, {6, -1}};   // highest value, proven, faster
+    if (stage == "Packing") return {{2, +1}, {3, -1}, {5, -1}};      // highest value, fewer shelves, faster
+    if (stage == "Scheduling") return {{7, +1}, {0, +1}, {8, -1}};   // highest net, more contract lots on time, faster
+    return {};
+}
+
+}  // namespace
+
+int bestRow(const CompareStage& stage) {
+    const auto ranking = rankingOf(stage.name);
+    int best = -1;
+    for (int i = 0; i < int(stage.rows.size()); ++i) {
+        const std::vector<double>& v = stage.rows[size_t(i)].values;
+        if (stage.name == "Forecast" && v[0] <= 0) continue;   // no crop could be scored
+        if (best < 0) {
+            best = i;
+            continue;
+        }
+        const std::vector<double>& b = stage.rows[size_t(best)].values;
+        for (const auto& [column, sign] : ranking) {
+            const double gain = sign * (v[column] - b[column]);
+            if (gain > EPS) best = i;
+            if (std::fabs(gain) > EPS) break;
+        }
+    }
+    return best;
+}
+
+OptimizeResult optimizeNow(const Scenario& scenario, const PlanOptions& options, OptimizeProgress* progress) {
+    auto phase = [&](int p) {
+        if (!progress) return;
+        std::lock_guard<std::mutex> hold(progress->lock);
+        progress->phase = p;
+        progress->runningNow.clear();
+        progress->since = std::chrono::steady_clock::now();
+    };
+    OptimizeResult out;
+    out.scenario = scenario;
+    phase(0);
+    out.before = runPipeline(scenario, options);
+    phase(1);
+    CompareProgress report;
+    if (progress)
+        report = [progress](const CompareTable& soFar, const std::string& runningNow) {
+            std::lock_guard<std::mutex> hold(progress->lock);
+            progress->table = soFar;
+            if (!runningNow.empty()) progress->since = std::chrono::steady_clock::now();
+            progress->runningNow = runningNow;
+        };
+    out.compare = compareAll(scenario, options, report);
+
+    // The best of each stage; rows come in the order of the enums, as compareAll writes them.
+    out.best = options;
+    out.best.forecast = ForecastMethod::Auto;   // each crop gets the method with the lowest hold-out error
+    const CompareStage* forecast = nullptr;
+    for (const CompareStage& stage : out.compare.stages) {
+        const int i = bestRow(stage);
+        if (stage.name == "Forecast") forecast = &stage;
+        if (i < 0) continue;
+        const std::vector<double>& v = stage.rows[size_t(i)].values;
+        if (stage.name == "Crop selection") {
+            out.best.knapsack = static_cast<KnapsackAlgo>(i);
+            out.why.push_back(format("%s PKR a week, %s, %s ms", thousands(v[0], 0).c_str(), v[5] != 0 ? "proven best" : "not proven", thousands(v[6], 1).c_str()));
+        } else if (stage.name == "Packing") {
+            out.best.packer = static_cast<PackAlgo>(i);
+            out.why.push_back(format("%.0f of %.0f trays placed on %.0f shelves, %.0f%% of the shelf space used", v[1], v[0], v[3], v[4]));
+        } else if (stage.name == "Scheduling") {
+            out.best.scheduler = static_cast<SchedAlgo>(i);
+            out.why.push_back(format("%.0f of %.0f contract deliveries on time, %s PKR of sales after penalties", v[0], v[1], thousands(v[7], 0).c_str()));
+        }
+    }
+    const int closest = forecast ? bestRow(*forecast) : -1;
+    out.why.insert(out.why.begin(), closest < 0 ? std::string("each crop gets its most accurate method")
+                                                : format("each crop gets its most accurate method; on average %s was closest",
+                                                         friendlyMethod(forecast->rows[size_t(closest)].name)));
+    phase(2);
+    out.after = runPipeline(scenario, out.best);
+    return out;
+}
+
+void startOptimize(AppState& s) {
+    if (s.optimizing || s.running) return;
+    s.optimizing = true;
+    s.hasOptimize = false;
+    s.optimizeStart = std::chrono::steady_clock::now();
+    s.optimizeProgress = std::make_shared<OptimizeProgress>();
+    s.pendingOptimize = std::async(std::launch::async, [scenario = s.scenario, options = s.options, progress = s.optimizeProgress] {
+        return optimizeNow(scenario, options, progress.get());
+    });
+}
+
+std::vector<ForecastProfit> forecastProfits(const Scenario& scenario, const PlanOptions& options) {
+    std::vector<ForecastProfit> out;
+    for (ForecastMethod m : {ForecastMethod::Auto, ForecastMethod::SeasonalNaive, ForecastMethod::MovingAverage, ForecastMethod::Ses, ForecastMethod::HoltWinters}) {
+        PlanOptions forced = options;
+        forced.forecast = m;
+        const PlanResult r = runPipeline(scenario, forced);
+        ForecastProfit row;
+        row.method = m;
+        row.weeklyProfit = r.metrics.expectedWeeklyProfit;
+        if (m != ForecastMethod::Auto)
+            for (const ForecastResult& f : r.forecast) row.fellBack += f.chosen != m ? 1 : 0;
+        out.push_back(row);
+    }
+    return out;
+}
+
+void startForecastProfits(AppState& s) {
+    if (s.profiting || !s.hasResult) return;
+    s.profiting = true;
+    s.pendingProfits = std::async(std::launch::async, [scenario = s.planned, options = s.result.options] { return forecastProfits(scenario, options); });
+}
+
+// Puts the plan with the best methods in place of the current one.
+static void applyOptimized(AppState& s) {
+    s.options = s.optimized.best;
+    s.result = s.optimized.after;
+    s.planned = s.optimized.scenario;
+    s.hasResult = true;
+    s.compare = s.optimized.compare;
+    s.hasCompare = true;
+    s.hasPackers = false;   // they were for the plan before
+    s.hasProfits = false;
+    s.dirty = false;
 }
 
 // A worker is done when its future is ready; get() hands over the value, or rethrows what the worker threw.
@@ -264,18 +466,29 @@ void updateState(AppState& s) {
         setStatus(s, "Comparison ready.", false);
     }
     if (collect(s.pendingPackers, s.packing, s.packers, s, "The packer comparison")) s.hasPackers = true;
-    if (!s.running && (s.requestRun || (s.dirty && s.autoRun))) startRun(s);
+    if (collect(s.pendingProfits, s.profiting, s.profits, s, "Working out the profit of each forecast")) s.hasProfits = true;
+    if (collect(s.pendingOptimize, s.optimizing, s.optimized, s, "Optimize")) {
+        s.hasOptimize = true;
+        if (s.applyOptimize) applyOptimized(s);
+        setStatus(s, format("Optimized in %.1f s.", std::chrono::duration<double>(std::chrono::steady_clock::now() - s.optimizeStart).count()), false);
+    }
+    if (!s.running && !s.optimizing && (s.requestRun || (s.dirty && s.autoRun))) startRun(s);
 }
 
 void runSync(AppState& s) {
-    s.result = runPipeline(s.scenario, s.options);
+    // Optimize's first two steps are the plan and the comparison with the options as they are, so they serve as both.
+    s.optimized = optimizeNow(s.scenario, s.options);
+    s.hasOptimize = true;
+    s.result = s.optimized.before;
     s.planned = s.scenario;
     s.hasResult = true;
     s.dirty = false;
-    s.compare = compareAll(s.scenario, s.options);
+    s.compare = s.optimized.compare;
     s.hasCompare = true;
     s.packers = comparePackers(s.planned, s.result);
     s.hasPackers = true;
+    s.profits = forecastProfits(s.planned, s.options);
+    s.hasProfits = true;
 }
 
 // ---- the sidebar (plan 14.3) ------------------------------------------------------------------------------------------
@@ -293,22 +506,31 @@ static bool sliderInt(const char* label, int* value, int lo, int hi) {
     return ImGui::IsItemDeactivatedAfterEdit();
 }
 
+// A method picker: the label above, the farmer's word in the box, the technical name in grey beside each choice.
 template <class E> static bool enumCombo(const char* label, E* value, std::initializer_list<E> choices) {
     bool changed = false;
-    if (ImGui::BeginCombo(label, name(*value))) {
-        for (E choice : choices)
-            if (ImGui::Selectable(name(choice), choice == *value)) {
+    ImGui::TextDisabled("%s", label);
+    ImGui::PushID(label);
+    ImGui::SetNextItemWidth(-FLT_MIN);
+    if (ImGui::BeginCombo("##method", friendly(*value))) {
+        for (E choice : choices) {
+            if (ImGui::Selectable(friendly(choice), choice == *value)) {
                 *value = choice;
                 changed = true;
             }
+            ImGui::SameLine();
+            ImGui::TextDisabled("%s", name(choice));
+        }
         ImGui::EndCombo();
     }
+    ImGui::SetItemTooltip("%s", name(*value));
+    ImGui::PopID();
     return changed;
 }
 
 static void sidebarScenario(AppState& s) {
     if (s.files.empty()) {
-        ImGui::TextDisabled("No scenario files found.");
+        ImGui::TextDisabled("No farm files found.");
     } else {
         ImGui::SetNextItemWidth(-62.0f * s.scale);
         if (ImGui::BeginCombo("##file", s.files[size_t(s.fileIndex)].c_str())) {
@@ -320,27 +542,28 @@ static void sidebarScenario(AppState& s) {
         if (ImGui::Button("Load")) loadFile(s, (fs::path(s.dataDir) / s.files[size_t(s.fileIndex)]).string());
     }
     ImGui::TextWrapped("%s", s.scenario.name.c_str());
-    ImGui::TextDisabled("%zu crops, %zu shelves, %zu contracts", s.scenario.crops.size(), s.scenario.shelves.size(), s.scenario.contracts.size());
+    ImGui::TextDisabled("%zu crops \xC2\xB7 %zu shelves \xC2\xB7 %zu contracts", s.scenario.crops.size(), s.scenario.shelves.size(), s.scenario.contracts.size());
 
-    if (ImGui::Button("Generate...")) ImGui::OpenPopup("Generate a scenario");
-    if (ImGui::BeginPopupModal("Generate a scenario", nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
+    if (ImGui::Button("Make a sample farm...")) ImGui::OpenPopup("Make a sample farm");
+    if (ImGui::BeginPopupModal("Make a sample farm", nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
         GeneratorParams& g = s.generator;
         int seed = int(std::min<unsigned long long>(g.seed, 2000000000ULL));
-        ImGui::InputInt("Seed", &seed);
+        ImGui::InputInt("Random seed", &seed);
+        ImGui::SetItemTooltip("The same number always makes the same farm.");
         g.seed = (unsigned long long)std::max(seed, 0);
         ImGui::InputInt("Crops", &g.crops);
         g.crops = std::clamp(g.crops, 1, 30);
         ImGui::InputInt("Racks", &g.racks);
         g.racks = std::clamp(g.racks, 1, 8);
-        ImGui::Checkbox("Flat demand", &g.flat);
-        if (ImGui::Button("Generate")) {
+        ImGui::Checkbox("Same demand every week", &g.flat);
+        if (ImGui::Button("Make it")) {
             Scenario made = generateScenario(g);
             const std::vector<std::string> problems = validateScenario(made);
             if (problems.empty()) {
                 useScenario(s, std::move(made), "");
-                setStatus(s, "Generated " + s.scenario.name, false);
+                setStatus(s, "Made " + s.scenario.name, false);
             } else {
-                setStatus(s, "The generated scenario is not valid: " + problems[0], true);
+                setStatus(s, "The sample farm is not valid: " + problems[0], true);
             }
             ImGui::CloseCurrentPopup();
         }
@@ -366,40 +589,42 @@ static void sidebarScenario(AppState& s) {
     }
 }
 
+
 static void sidebarBudgets(AppState& s) {
+    const Theme& t = theme();
     double* budget[4] = {&s.scenario.budget.labor, &s.scenario.budget.water, &s.scenario.budget.nutrient, &s.scenario.budget.energy};
-    const char* label[kResources] = {"Labour h", "Water L", "Nutrient L", "Energy kWh", "Area cm2"};
+    const char* label[kResources] = {"Work hours", "Water (L)", "Plant food (L)", "Electricity (kWh)", "Shelf space (m\xC2\xB2)"};
     if (!ImGui::BeginTable("budgets", 4, ImGuiTableFlags_SizingFixedFit)) return;
-    ImGui::TableSetupColumn("on", ImGuiTableColumnFlags_WidthFixed, 26.0f * s.scale);
-    ImGui::TableSetupColumn("what", ImGuiTableColumnFlags_WidthFixed, 82.0f * s.scale);
-    ImGui::TableSetupColumn("budget", ImGuiTableColumnFlags_WidthFixed, 88.0f * s.scale);
+    ImGui::TableSetupColumn("on", ImGuiTableColumnFlags_WidthFixed, 22.0f * s.scale);
+    ImGui::TableSetupColumn("what", ImGuiTableColumnFlags_WidthFixed, 112.0f * s.scale);
+    ImGui::TableSetupColumn("budget", ImGuiTableColumnFlags_WidthFixed, 80.0f * s.scale);
     ImGui::TableSetupColumn("use", ImGuiTableColumnFlags_WidthStretch);
     for (int r = 0; r < kResources; ++r) {
         ImGui::PushID(r);
         ImGui::TableNextRow();
         ImGui::TableNextColumn();
         if (ImGui::Checkbox("##active", &s.options.activeResource[size_t(r)])) s.dirty = true;
-        ImGui::SetItemTooltip("Count this resource when choosing the crops. The packer always keeps to the real space.");
+        ImGui::SetItemTooltip("Keep to this limit when choosing crops. Trays always have to fit the real shelves.");
         ImGui::TableNextColumn();
         ImGui::AlignTextToFramePadding();
         ImGui::TextUnformatted(label[r]);
         ImGui::TableNextColumn();
         if (r < 4) {
             ImGui::SetNextItemWidth(-FLT_MIN);
-            if (inputDouble("##budget", budget[r], 0.0, 1e9)) s.dirty = true;
+            if (inputDouble("##budget", budget[r], 0.0, 1e9, "%.0f")) s.dirty = true;
         } else {
             long long area = 0;
             for (const Shelf& shelf : s.scenario.shelves) area += static_cast<long long>(shelf.width) * shelf.depth;
             ImGui::AlignTextToFramePadding();
-            ImGui::TextDisabled("%lld", area);
+            ImGui::TextDisabled("%.1f", double(area) / 10000.0);
         }
         ImGui::TableNextColumn();
         if (s.hasResult) {
             const double use = s.result.metrics.budgetUse[size_t(r)];
             const bool over = use > 1.0 + 1e-9;
-            if (over) ImGui::PushStyleColor(ImGuiCol_PlotHistogram, IM_COL32(200, 60, 60, 255));
-            ImGui::ProgressBar(float(std::min(use, 1.0)), ImVec2(-FLT_MIN, 0), format("%.0f%%", 100.0 * use).c_str());
-            if (over) ImGui::PopStyleColor();
+            ImGui::AlignTextToFramePadding();
+            if (over) ImGui::TextColored(ImGui::ColorConvertU32ToFloat4(t.critical), "%.0f%% over", 100.0 * use);
+            else ImGui::TextDisabled("%.0f%%", 100.0 * use);
         }
         ImGui::PopID();
     }
@@ -408,47 +633,66 @@ static void sidebarBudgets(AppState& s) {
 
 static void sidebarAlgorithms(AppState& s) {
     PlanOptions& o = s.options;
-    if (enumCombo("Forecast", &o.forecast, {ForecastMethod::Auto, ForecastMethod::SeasonalNaive, ForecastMethod::MovingAverage, ForecastMethod::Ses, ForecastMethod::HoltWinters})) s.dirty = true;
-    if (enumCombo("Crop selection", &o.knapsack, {KnapsackAlgo::Greedy, KnapsackAlgo::Dp, KnapsackAlgo::BranchAndBound})) s.dirty = true;
-    if (enumCombo("Packing", &o.packer, {PackAlgo::FirstFitDecreasing, PackAlgo::BestFitDecreasing, PackAlgo::Genetic})) s.dirty = true;
-    if (enumCombo("Scheduling", &o.scheduler, {SchedAlgo::Edf, SchedAlgo::EdfLookahead, SchedAlgo::Exact})) s.dirty = true;
-    if (!ImGui::CollapsingHeader("Advanced")) return;
+    if (enumCombo("Sales forecast", &o.forecast, {ForecastMethod::Auto, ForecastMethod::SeasonalNaive, ForecastMethod::MovingAverage, ForecastMethod::Ses, ForecastMethod::HoltWinters})) s.dirty = true;
+    if (enumCombo("Choosing crops", &o.knapsack, {KnapsackAlgo::Greedy, KnapsackAlgo::Dp, KnapsackAlgo::BranchAndBound})) s.dirty = true;
+    if (enumCombo("Placing trays", &o.packer, {PackAlgo::FirstFitDecreasing, PackAlgo::BestFitDecreasing, PackAlgo::Genetic})) s.dirty = true;
+    if (enumCombo("Planting calendar", &o.scheduler, {SchedAlgo::Edf, SchedAlgo::EdfLookahead, SchedAlgo::Exact})) s.dirty = true;
+    ImGui::Spacing();
+    if (!ImGui::CollapsingHeader("Expert settings")) return;
+    ImGui::PushItemWidth(-150.0f * s.scale);
     GaParams& ga = o.ga;
-    if (sliderInt("GA population", &ga.population, 3, 200)) s.dirty = true;
-    if (sliderInt("GA generations", &ga.generations, 0, 1000)) s.dirty = true;
-    if (sliderInt("GA stall limit", &ga.stallGenerations, 1, 1000)) s.dirty = true;
-    if (inputDouble("GA crossover", &ga.crossoverRate, 0.0, 1.0)) s.dirty = true;
-    if (inputDouble("GA mutation", &ga.mutationRate, 0.0, 1.0)) s.dirty = true;
-    ImGui::InputScalar("GA seed", ImGuiDataType_U64, &ga.seed);
+    if (sliderInt("Evolution: population", &ga.population, 3, 200)) s.dirty = true;
+    if (sliderInt("Evolution: generations", &ga.generations, 0, 1000)) s.dirty = true;
+    if (sliderInt("Evolution: stop when stuck", &ga.stallGenerations, 1, 1000)) s.dirty = true;
+    ImGui::SetItemTooltip("Stop after this many generations without a better layout (the stall limit).");
+    if (inputDouble("Evolution: crossover", &ga.crossoverRate, 0.0, 1.0)) s.dirty = true;
+    if (inputDouble("Evolution: mutation", &ga.mutationRate, 0.0, 1.0)) s.dirty = true;
+    ImGui::InputScalar("Evolution: random seed", ImGuiDataType_U64, &ga.seed);
     if (ImGui::IsItemDeactivatedAfterEdit()) s.dirty = true;
-    if (sliderInt("Lookahead (weeks)", &o.lookaheadWeeks, -1, 26)) s.dirty = true;
-    ImGui::SetItemTooltip("-1: each crop's own cycle. 0: no lookahead.");
-    ImGui::InputScalar("B&B node limit", ImGuiDataType_S64, &o.bnbNodeLimit);
+    if (sliderInt("Look ahead (weeks)", &o.lookaheadWeeks, -1, 26)) s.dirty = true;
+    ImGui::SetItemTooltip("How far the calendar looks ahead to protect contracts. -1: each crop's own growing time. 0: no look-ahead.");
+    ImGui::InputScalar("Smart search: steps", ImGuiDataType_S64, &o.bnbNodeLimit);
+    ImGui::SetItemTooltip("Branch-and-bound node limit.");
     if (ImGui::IsItemDeactivatedAfterEdit()) {
         o.bnbNodeLimit = std::clamp<long long>(o.bnbNodeLimit, 1, 1000000000LL);
         s.dirty = true;
     }
-    if (inputDouble("B&B seconds", &o.bnbTimeLimitSeconds, 0.1, 600.0, "%.1f")) s.dirty = true;
+    if (inputDouble("Smart search: seconds", &o.bnbTimeLimitSeconds, 0.1, 600.0, "%.1f")) s.dirty = true;
     unsigned long long states = o.dpMaxStates;
-    ImGui::InputScalar("DP state limit", ImGuiDataType_U64, &states);
+    ImGui::InputScalar("Full table: size limit", ImGuiDataType_U64, &states);
+    ImGui::SetItemTooltip("Dynamic-programming state limit.");
     if (ImGui::IsItemDeactivatedAfterEdit()) {
         o.dpMaxStates = size_t(std::clamp<unsigned long long>(states, 1000ULL, 20000000ULL));
         s.dirty = true;
     }
-    if (ImGui::Checkbox("Refill after packing", &o.refill)) s.dirty = true;
+    if (ImGui::Checkbox("Fill gaps after placing", &o.refill)) s.dirty = true;
+    ImGui::PopItemWidth();
 }
 
 static void sidebarRun(AppState& s) {
-    ImGui::BeginDisabled(s.running);
-    if (ImGui::Button(s.running ? "Running..." : "Optimize", ImVec2(-FLT_MIN, 0))) s.requestRun = true;
+    const Theme& t = theme();
+    ImGui::BeginDisabled(s.running || s.optimizing);
+    ImGui::PushStyleColor(ImGuiCol_Button, t.accent);
+    ImGui::PushStyleColor(ImGuiCol_ButtonHovered, darker(t.accent, 0.9f));
+    ImGui::PushStyleColor(ImGuiCol_ButtonActive, darker(t.accent, 0.8f));
+    ImGui::PushStyleColor(ImGuiCol_Text, IM_COL32_WHITE);
+    pushBold();
+    if (ImGui::Button(s.optimizing ? "Optimizing..." : "Optimize", ImVec2(-FLT_MIN, 38.0f * s.scale))) {
+        startOptimize(s);
+        s.requestTab = TabCompare;
+    }
+    popBold();
+    ImGui::PopStyleColor(4);
+    ImGui::SetItemTooltip("Try every method, keep the best one for each step, and show the plan before and after.");
+    if (ImGui::Button(s.running ? "Planning..." : "Re-plan with my methods", ImVec2(-FLT_MIN, 0))) s.requestRun = true;
     ImGui::EndDisabled();
-    ImGui::Checkbox("Auto-run on change", &s.autoRun);
+    ImGui::Checkbox("Re-plan when I change something", &s.autoRun);
     if (!s.status.empty()) {
-        ImGui::PushStyleColor(ImGuiCol_Text, s.statusIsError ? IM_COL32(235, 90, 90, 255) : ImGui::GetColorU32(ImGuiCol_TextDisabled));
+        ImGui::PushStyleColor(ImGuiCol_Text, s.statusIsError ? t.critical : t.text2);
         ImGui::TextWrapped("%s", s.status.c_str());
         ImGui::PopStyleColor();
     }
-    if (s.hasResult && ImGui::BeginTable("stages", 4, ImGuiTableFlags_SizingStretchProp)) {
+    if (s.details && s.hasResult && ImGui::BeginTable("stages", 4, ImGuiTableFlags_SizingStretchProp)) {
         for (const auto& [stage, seconds] : s.result.stageSeconds) {
             ImGui::TableNextColumn();
             ImGui::TextDisabled("%s", stage.c_str());
@@ -461,23 +705,30 @@ static void sidebarRun(AppState& s) {
 
 static void sidebarWarnings(const AppState& s) {
     for (const std::string& warning : s.result.warnings) {
-        ImGui::PushStyleColor(ImGuiCol_Text, IM_COL32(240, 170, 60, 255));
-        ImGui::TextWrapped("- %s", warning.c_str());
-        ImGui::PopStyleColor();
+        ImGui::Bullet();
+        ImGui::SameLine();
+        ImGui::TextWrapped("%s", warning.c_str());
     }
 }
 
 static void drawSidebar(AppState& s) {
+    ImGui::BeginDisabled(s.optimizing);   // Optimize plans a copy; an edit now would be lost when it applies its result
     ImGui::PushItemWidth(-125.0f * s.scale);
-    if (ImGui::CollapsingHeader("Scenario", ImGuiTreeNodeFlags_DefaultOpen)) sidebarScenario(s);
-    if (ImGui::CollapsingHeader("Weekly budgets", ImGuiTreeNodeFlags_DefaultOpen)) sidebarBudgets(s);
-    if (ImGui::CollapsingHeader("Planning", ImGuiTreeNodeFlags_DefaultOpen))
-        if (sliderInt("Horizon (weeks)", &s.scenario.horizonWeeks, 4, 26)) s.dirty = true;
-    if (ImGui::CollapsingHeader("Algorithms", ImGuiTreeNodeFlags_DefaultOpen)) sidebarAlgorithms(s);
-    if (ImGui::CollapsingHeader("Run", ImGuiTreeNodeFlags_DefaultOpen)) sidebarRun(s);
-    if (s.hasResult && !s.result.warnings.empty() && ImGui::CollapsingHeader(format("Warnings (%zu)", s.result.warnings.size()).c_str(), ImGuiTreeNodeFlags_DefaultOpen))
+    if (ImGui::CollapsingHeader("Your farm", ImGuiTreeNodeFlags_DefaultOpen)) sidebarScenario(s);
+    ImGui::Spacing();
+    sidebarRun(s);
+    ImGui::Spacing();
+    if (ImGui::CollapsingHeader("Weekly limits", ImGuiTreeNodeFlags_DefaultOpen)) sidebarBudgets(s);
+    if (ImGui::CollapsingHeader("Plan ahead", ImGuiTreeNodeFlags_DefaultOpen)) {
+        ImGui::SetNextItemWidth(-FLT_MIN);
+        if (sliderInt("##horizon", &s.scenario.horizonWeeks, 4, 26)) s.dirty = true;
+        ImGui::TextDisabled("weeks of planting (the horizon)");
+    }
+    if (ImGui::CollapsingHeader("Methods", ImGuiTreeNodeFlags_DefaultOpen)) sidebarAlgorithms(s);
+    if (s.hasResult && !s.result.warnings.empty() && ImGui::CollapsingHeader(format("Things to check (%zu)", s.result.warnings.size()).c_str(), ImGuiTreeNodeFlags_DefaultOpen))
         sidebarWarnings(s);
     ImGui::PopItemWidth();
+    ImGui::EndDisabled();
 }
 
 // ---- the window (plan 14.1) -------------------------------------------------------------------------------------------
@@ -486,6 +737,7 @@ static void drawTab(AppState& s, int tab) {
     ImGui::BeginChild("##content", ImVec2(0, 0));
     switch (tab) {
         case TabOverview: drawOverview(s); break;
+        case TabFarm: drawFarm(s); break;
         case TabLayout: drawLayout(s); break;
         case TabSchedule: drawSchedule(s); break;
         case TabForecast: drawForecast(s); break;
@@ -496,35 +748,77 @@ static void drawTab(AppState& s, int tab) {
     ImGui::EndChild();
 }
 
-static void drawTabs(AppState& s) {
-    if (!ImGui::BeginTabBar("tabs")) return;
-    for (int i = 0; i < TabCount; ++i)
-        if (ImGui::BeginTabItem(kTabNames[i], nullptr, s.requestTab == i ? ImGuiTabItemFlags_SetSelected : ImGuiTabItemFlags_None)) {
-            s.tab = i;
-            drawTab(s, i);
-            ImGui::EndTabItem();
-        }
-    ImGui::EndTabBar();
-    s.requestTab = -1;
+// The top row: a leaf, the name and what the app does on the left; the state of the plan and the details switch on the right.
+static void drawHeader(AppState& s) {
+    const Theme& t = theme();
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    const float line = ImGui::GetTextLineHeight(), r = line * 0.95f;
+    const ImVec2 at = ImGui::GetCursorScreenPos();
+    const ImVec2 centre(at.x + r, at.y + r);
+    dl->AddCircleFilled(centre, r, t.accent);
+    dl->AddEllipseFilled(ImVec2(centre.x + 1, centre.y - 2), ImVec2(r * 0.62f, r * 0.34f), IM_COL32_WHITE, -0.8f);
+    dl->AddLine(ImVec2(centre.x - r * 0.45f, centre.y + r * 0.5f), ImVec2(centre.x + r * 0.2f, centre.y - r * 0.15f), t.accent, 2.0f);
+    ImGui::Dummy(ImVec2(2 * r, 2 * r));
+    ImGui::SameLine(0, 12);
+    ImGui::BeginGroup();
+    pushBold(ImGui::GetStyle().FontSizeBase * 1.25f);
+    ImGui::TextUnformatted("Smart Vertical Farm");
+    popBold();
+    ImGui::SetCursorPosY(ImGui::GetCursorPosY() - 6);
+    ImGui::TextDisabled("Plans what to grow, where each tray goes and when to plant, for the most profit.");
+    ImGui::EndGroup();
+
+    std::string state;
+    ImU32 dot = t.good;
+    if (s.optimizing) state = "Optimizing...", dot = t.warning;
+    else if (s.running) state = "Working out the plan...", dot = t.warning;
+    else if (s.statusIsError) state = "Something needs a look (left panel)", dot = t.critical;
+    else if (s.hasResult) state = format("Plan ready in %.2f s", s.result.totalSeconds);
+    else state = "No plan yet", dot = t.grey;
+    const float chipW = ImGui::CalcTextSize(state.c_str()).x + 20 + line * 0.64f + 6;
+    const float toggleW = line * 1.8f + 8 + ImGui::CalcTextSize("Show details").x;
+    const float right = ImGui::GetWindowPos().x + ImGui::GetWindowContentRegionMax().x;
+    ImGui::SameLine();
+    ImGui::SetCursorScreenPos(ImVec2(right - chipW - toggleW - 24, at.y + r - (line + 6) / 2));
+    chip(state, dot);
+    ImGui::SameLine(0, 24);
+    ImGui::SetCursorScreenPos(ImVec2(ImGui::GetCursorScreenPos().x, at.y + r - line / 2));
+    toggle("Show details", &s.details);
+    ImGui::SetItemTooltip("Also show the expert tables and charts: the algorithms' own names, errors, times and benchmarks.");
+    ImGui::SetCursorScreenPos(ImVec2(at.x, at.y + 2 * r + 10));
 }
 
 void drawApp(AppState& s) {
+    // The report's figures (no sidebar) keep ImGui's default spacing, so that the slides' crops of them still line up.
+    const bool figure = !s.showSidebar;
+    if (figure) ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(8 * s.scale, 8 * s.scale));
     ImGui::SetNextWindowPos(ImVec2(0, 0));
     ImGui::SetNextWindowSize(ImGui::GetIO().DisplaySize);
     ImGui::Begin("Smart Vertical Farm", nullptr,
                  ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoBringToFrontOnFocus);
+    if (s.requestTab >= 0) s.tab = s.requestTab;
+    s.requestTab = -1;
     if (s.showSidebar) {
-        ImGui::BeginChild("sidebar", ImVec2(340.0f * s.scale, 0), ImGuiChildFlags_Borders);
+        drawHeader(s);
+        ImGui::PushStyleColor(ImGuiCol_ChildBg, theme().card);
+        ImGui::BeginChild("sidebar", ImVec2(360.0f * s.scale, 0), ImGuiChildFlags_Borders | ImGuiChildFlags_AlwaysUseWindowPadding);
+        ImGui::PopStyleColor();
         drawSidebar(s);
         ImGui::EndChild();
-        ImGui::SameLine();
+        ImGui::SameLine(0, 14);
         ImGui::BeginChild("main", ImVec2(0, 0));
-        drawTabs(s);
+        const int clicked = pillNav(kTabNames, TabCount, s.tab);
+        if (clicked >= 0) s.tab = clicked;
+        ImGui::Spacing();
+        drawTab(s, s.tab);
         ImGui::EndChild();
     } else {
-        if (s.requestTab >= 0) s.tab = s.requestTab;
-        s.requestTab = -1;
+        ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(8 * s.scale, 4 * s.scale));
+        ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(4 * s.scale, 3 * s.scale));
+        ImGui::PushStyleVar(ImGuiStyleVar_CellPadding, ImVec2(4 * s.scale, 2 * s.scale));
         drawTab(s, s.tab);
+        ImGui::PopStyleVar(3);
     }
     ImGui::End();
+    if (figure) ImGui::PopStyleVar();
 }

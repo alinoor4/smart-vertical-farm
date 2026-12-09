@@ -8,15 +8,8 @@
 
 namespace {
 
-// One headline number: a label, the value in larger type, and a line of detail.
-void statCell(const char* label, const std::string& value, const std::string& detail) {
-    ImGui::TableNextColumn();
-    ImGui::TextDisabled("%s", label);
-    ImGui::PushFont(nullptr, ImGui::GetStyle().FontSizeBase * 1.4f);
-    ImGui::TextUnformatted(value.c_str());
-    ImGui::PopFont();
-    dimWrapped(detail);
-}
+// A row of equal tiles across the space left.
+float tileWidth(int perRow) { return (ImGui::GetContentRegionAvail().x - ImGui::GetStyle().ItemSpacing.x * float(perRow - 1)) / float(perRow); }
 
 }  // namespace
 
@@ -24,31 +17,79 @@ void drawOverview(AppState& s) {
     if (needResult(s)) return;
     const PlanResult& r = s.result;
     const PlanMetrics& m = r.metrics;
+    const Theme& t = theme();
     const int crops = int(r.cropNames.size());
 
-    // The headline numbers of plan 12.4.
-    if (ImGui::BeginTable("headline", 8, ImGuiTableFlags_SizingStretchSame | ImGuiTableFlags_PadOuterX)) {
-        statCell("Relaxed optimum", thousands(m.relaxedOptimum, 1), r.knapsack.provenOptimal ? "PKR/week, proven" : "PKR/week, not proven");
-        statCell("Plan value", thousands(m.planValue, 1), format("%.1f%% of the optimum", 100 * m.planShare));
-        statCell("Weekly profit", thousands(m.expectedWeeklyProfit, 1), "PKR/week, contract bonus left out");
-        statCell("Space used", format("%.1f%%", 100 * m.spaceUtilisation), format("%.1f%% of the shelves in use", 100 * m.spaceUtilisationOfUsed));
-        statCell("Contracts on time", format("%d / %d", m.hardOnTime, m.hardTotal), format("%.0f%%", 100 * m.contractReliability));
-        statCell("Spot lots served", format("%d / %d", m.softServed, m.softTotal), format("%.0f%%", 100 * m.spotService));
-        statCell("Idle slot-weeks", format("%d", m.idleSlotWeeks), "tray-weeks with nothing growing");
-        statCell("Net over the plan", thousands(m.net, 0), format("PKR in %d weeks", s.planned.horizonWeeks));
+    // The headline numbers of plan 12.4, in two rows of four.
+    float w = tileWidth(4);
+    statTile("best", w, "Best possible profit", thousands(m.relaxedOptimum, 0),
+             std::string("PKR a week if every chosen tray fit") + (r.knapsack.provenOptimal ? " (proven)" : " (not proven)"));
+    ImGui::SameLine();
+    statTile("value", w, "This plan's value", thousands(m.planValue, 0), format("PKR a week: %.1f%% of the best possible", 100 * m.planShare));
+    ImGui::SameLine();
+    statTile("profit", w, "Profit per week", thousands(m.expectedWeeklyProfit, 0), "PKR a week after running costs");
+    ImGui::SameLine();
+    statTile("space", w, "Shelf space used", format("%.0f%%", 100 * m.spaceUtilisation), format("%.0f%% of the shelves in use", 100 * m.spaceUtilisationOfUsed));
+    statTile("contracts", w, "Contracts on time", format("%d of %d", m.hardOnTime, m.hardTotal), format("%.0f%% of the contract deliveries", 100 * m.contractReliability));
+    ImGui::SameLine();
+    statTile("market", w, "Market orders filled", format("%d of %d", m.softServed, m.softTotal), format("%.0f%% of the expected market sales", 100 * m.spotService));
+    ImGui::SameLine();
+    statTile("idle", w, "Empty tray-weeks", format("%d", m.idleSlotWeeks), "weeks a tray stands empty");
+    ImGui::SameLine();
+    statTile("net", w, "Sales after penalties", thousands(m.net, 0), format("PKR over the %d weeks", s.planned.horizonWeeks));
+
+    // What is grown, and how much of each weekly limit it takes.
+    const float leftW = std::floor((ImGui::GetContentRegionAvail().x - ImGui::GetStyle().ItemSpacing.x) * 0.62f);
+    beginCard("growing", leftW, "What you're growing", "Harvest a week against what the market and contracts take, and the profit each crop brings.");
+    std::vector<int> order;
+    std::string notGrown;
+    for (int c = 0; c < crops; ++c) {
+        if (r.rows[size_t(c)].trays > 0) order.push_back(c);
+        else notGrown += (notGrown.empty() ? "" : ", ") + r.cropNames[size_t(c)];
+    }
+    std::sort(order.begin(), order.end(), [&](int a, int b) { return r.rows[size_t(a)].value > r.rows[size_t(b)].value; });
+    if (ImGui::BeginTable("growing", 4, ImGuiTableFlags_SizingStretchProp)) {
+        ImGui::TableSetupColumn("Crop", ImGuiTableColumnFlags_WidthFixed, 150.0f * s.scale);
+        ImGui::TableSetupColumn("Trays", ImGuiTableColumnFlags_WidthFixed, 50.0f * s.scale);
+        ImGui::TableSetupColumn("Harvest a week against demand", ImGuiTableColumnFlags_WidthStretch);
+        ImGui::TableSetupColumn("PKR a week", ImGuiTableColumnFlags_WidthFixed, 90.0f * s.scale);
+        ImGui::TableHeadersRow();
+        for (int c : order) {
+            const CropPlan& row = r.rows[size_t(c)];
+            ImGui::TableNextRow();
+            ImGui::TableNextColumn();
+            cropLabel(c, r.cropNames[size_t(c)], false);
+            ImGui::TableNextColumn();
+            rightText(format("%d", row.trays));
+            ImGui::TableNextColumn();
+            const std::string kg = format("%.1f of %.1f kg", row.weeklyKg, row.demandKg);
+            const float room = ImGui::GetContentRegionAvail().x - ImGui::CalcTextSize("000.0 of 000.0 kg").x - 10;
+            meter(row.demandKg > 0 ? float(row.weeklyKg / row.demandKg) : 1.0f, std::max(room, 20.0f));
+            ImGui::SameLine();
+            ImGui::TextDisabled("%s", kg.c_str());
+            ImGui::TableNextColumn();
+            rightText(thousands(row.value, 0));
+        }
         ImGui::EndTable();
     }
-    // Budget use of the final plan, one number per resource (plan 12.4), red where a budget is exceeded. A ninth tile would not fit the 1280 px window.
-    const char* const resource[kResources] = {"labour", "water", "nutrient", "energy", "area"};
-    ImGui::TextDisabled("Budget use");
+    if (!notGrown.empty()) dimWrapped("Not grown this time: " + notGrown + ".");
+    endCard();
+    ImGui::SameLine();
+    beginCard("limits", 0, "Weekly limits used", "How much of each weekly limit the plan needs.");
+    const char* const resource[kResources] = {"Work hours", "Water", "Plant food", "Electricity", "Shelf space"};
     for (int k = 0; k < kResources; ++k) {
-        const bool over = m.budgetUse[size_t(k)] > 1.0 + EPS;
-        if (over) ImGui::PushStyleColor(ImGuiCol_Text, IM_COL32(235, 90, 90, 255));
-        ImGui::SameLine(0, 16.0f * s.scale);
-        ImGui::Text("%s %.0f%%", resource[k], 100 * m.budgetUse[size_t(k)]);
-        if (over) ImGui::PopStyleColor();
+        const double use = m.budgetUse[size_t(k)];
+        const bool over = use > 1.0 + EPS;
+        ImGui::TextUnformatted(resource[k]);
+        ImGui::SameLine(110.0f * s.scale);
+        meter(float(std::min(use, 1.0)), ImGui::GetContentRegionAvail().x - 80.0f * s.scale, over ? t.critical : t.accent);
+        ImGui::SameLine();
+        if (over) ImGui::TextColored(ImGui::ColorConvertU32ToFloat4(t.critical), "%.0f%% over", 100 * use);
+        else rightText(format("%.0f%%", 100 * use));
     }
-    ImGui::Separator();
+    endCard();
+    if (!s.details) return;
+    ImGui::Spacing();
 
     // The selection table: what the plan holds of each crop.
     const char* const headers[] = {"Crop", "Selected", "Trays", "Area m2", "kg/week", "Demand kg/week", "Value PKR/week", "Labour h", "Water L", "Nutrient L", "Energy kWh"};
@@ -116,6 +157,90 @@ void drawOverview(AppState& s) {
 
 // ---- Forecast ---------------------------------------------------------------------------------------------------------
 
+namespace {
+
+// The farmer's view: one sentence, the last 12 weeks against the forecast as columns, and the profit of planning with each method.
+void drawForecastSimple(AppState& s, const std::vector<double>& history, double contractLevel) {
+    const PlanResult& r = s.result;
+    const Scenario& sc = s.planned;
+    const ForecastResult& f = r.forecast[size_t(s.forecastCrop)];
+    const std::string& cropName = sc.crops[size_t(s.forecastCrop)].name;
+    double expect = 0;
+    for (double v : f.forecast) expect += v;
+    if (!f.forecast.empty()) expect /= double(f.forecast.size());
+    const ForecastErrors& e = f.holdout[size_t(int(f.chosen) - 1)];
+
+    ImGui::SameLine();
+    ImGui::AlignTextToFramePadding();
+    pushBold(ImGui::GetStyle().FontSizeBase * 1.15f);
+    ImGui::Text("%s: expect about %.1f kg of market orders a week", cropName.c_str(), expect);
+    popBold();
+    std::string how = format("Method: %s (%s).", friendly(f.chosen), name(f.chosen));
+    if (e.available) how += format(" On the last %d weeks it was off by %.1f kg a week on average.", f.holdoutLength, e.mae);
+    if (contractLevel > 0) how += format(" Contracts take another %.1f kg a week.", contractLevel);
+    dimWrapped(how);
+
+    // The last 12 weeks in grey, the forecast in blue.
+    const int past = std::min(int(history.size()), 12);
+    std::vector<double> values;
+    std::vector<std::string> labels;
+    for (int i = int(history.size()) - past; i < int(history.size()); ++i) {
+        values.push_back(history[size_t(i)]);
+        const int offset = i - int(history.size()) + 1;
+        labels.push_back(offset == 0 ? "now" : format("%d", offset));
+    }
+    for (size_t j = 0; j < f.forecast.size(); ++j) {
+        values.push_back(f.forecast[j]);
+        labels.push_back(format("+%zu", j + 1));
+    }
+    beginCard("columns", 0, "Market orders, kg a week", "Grey: the last 12 weeks. Blue: the forecast for the weeks ahead. Hover a column for its number.");
+    columnChart("orders", values, past, labels, contractLevel, format("contracts: %.1f kg a week", contractLevel), 230.0f * s.scale, "kg");
+    endCard();
+
+    // Profit of the plan made with each method.
+    beginCard("profits", 0, "Profit per week if you plan with each forecast",
+              "Each bar is the profit a week (PKR) of the whole plan made with that forecast, if that forecast comes true. Blue: the method in use.");
+    if (!s.hasProfits) {
+        ImGui::BeginDisabled(s.profiting || s.running || s.optimizing);
+        if (ImGui::Button(s.profiting ? "Working it out..." : "Work it out")) startForecastProfits(s);
+        ImGui::EndDisabled();
+        ImGui::SameLine();
+        ImGui::TextDisabled("Plans the farm once with each method; takes a few seconds.");
+    } else {
+        std::vector<ForecastProfit> rows = s.profits;
+        std::sort(rows.begin(), rows.end(), [](const ForecastProfit& a, const ForecastProfit& b) { return a.weeklyProfit > b.weeklyProfit; });
+        std::vector<BarItem> items;
+        for (const ForecastProfit& p : rows) {
+            // the method's average error over the crops, from this plan's hold-out scores (the automatic one: each crop's chosen method)
+            double mae = 0;
+            int scored = 0;
+            for (const ForecastResult& fr : r.forecast) {
+                const int m = p.method == ForecastMethod::Auto ? int(fr.chosen) : int(p.method);
+                if (fr.holdout[size_t(m - 1)].available) {
+                    mae += fr.holdout[size_t(m - 1)].mae;
+                    ++scored;
+                }
+            }
+            BarItem item;
+            item.label = friendly(p.method);
+            item.sub = std::string(name(p.method)) + (scored > 0 ? format(" \xC2\xB7 off by %.1f kg a week", mae / scored) : "") +
+                       (p.fellBack > 0 ? format(" \xC2\xB7 %d crops fell back to automatic", p.fellBack) : "");
+            item.value = thousands(p.weeklyProfit, 0) + " PKR";
+            item.amount = std::max(p.weeklyProfit, 0.0);
+            item.emphasis = p.method == r.options.forecast;
+            item.tooltip = format("%s: %s PKR a week", friendly(p.method), thousands(p.weeklyProfit, 0).c_str());
+            items.push_back(item);
+        }
+        barList("profitbars", items, 330.0f * s.scale);
+        chip(std::string("In use: ") + friendly(r.options.forecast), theme().accent);
+        ImGui::SameLine();
+        chip(std::string("Most profit: ") + friendly(rows.front().method), theme().good);
+    }
+    endCard();
+}
+
+}  // namespace
+
 void drawForecast(AppState& s) {
     if (needResult(s)) return;
     const PlanResult& r = s.result;
@@ -125,7 +250,7 @@ void drawForecast(AppState& s) {
     const size_t crop = size_t(s.forecastCrop);
 
     ImGui::SetNextItemWidth(220.0f * s.scale);
-    if (ImGui::BeginCombo("Crop", sc.crops[crop].name.c_str())) {
+    if (ImGui::BeginCombo(s.showSidebar ? "##crop" : "Crop", sc.crops[crop].name.c_str())) {
         for (int c = 0; c < crops; ++c)
             if (ImGui::Selectable(sc.crops[size_t(c)].name.c_str(), c == s.forecastCrop)) s.forecastCrop = c;
         ImGui::EndCombo();
@@ -145,6 +270,10 @@ void drawForecast(AppState& s) {
     double contractLevel = 0;
     for (const Contract& k : sc.contracts)
         if (k.cropId == s.forecastCrop) contractLevel += k.kgPerWeek;
+
+    if (s.showSidebar) drawForecastSimple(s, historyY, contractLevel);
+    if (s.showSidebar && !s.details) return;
+    if (s.showSidebar) ImGui::SeparatorText("Details: every method on the past weeks");
 
     const float tableRoom = 215.0f * s.scale;
     if (ImPlot::BeginPlot("Weekly spot demand", ImVec2(-1, std::max(ImGui::GetContentRegionAvail().y - tableRoom, 220.0f * s.scale)))) {
@@ -290,11 +419,225 @@ void drawScaling(AppState& s, bool figure) {
     }
 }
 
+// ---- Optimize ----
+
+std::string timeText(double ms) {
+    if (ms < 1) return "under 1 ms";
+    if (ms < 1000) return format("%.0f ms", ms);
+    return format("%.1f s", ms / 1000);
+}
+
+// What a row of compareAll means for a farmer, and how full its meter is (-1: no meter).
+std::pair<std::string, float> describeRow(const CompareStage& stage, const CompareRow& row) {
+    const std::vector<double>& v = row.values;
+    if (stage.name == "Forecast")
+        return {format("off by %.2f kg a week on average \xC2\xB7 most accurate for %.0f crops", v[1], v[4]), -1.0f};
+    if (stage.name == "Colouring") return {format("%.0f shelf groups needed%s", v[0], v[1] != 0 ? ", proven" : ""), -1.0f};
+    if (stage.name == "Crop selection")
+        return {format("%s PKR a week%s", thousands(v[0], 0).c_str(), v[5] != 0 ? " \xC2\xB7 proven best" : ""), float(v[1] / 100)};
+    if (stage.name == "Packing") return {format("%.0f of %.0f trays placed \xC2\xB7 %.0f%% shelf space", v[1], v[0], v[4]), float(v[4] / 100)};
+    if (stage.name == "Scheduling")
+        return {format("%.0f of %.0f contract deliveries \xC2\xB7 %s PKR after penalties", v[0], v[1], thousands(v[7], 0).c_str()),
+                v[1] > 0 ? float(v[0] / v[1]) : 1.0f};
+    return {row.note, -1.0f};
+}
+
+double rowMs(const CompareStage& stage, const CompareRow& row) {
+    for (size_t c = 0; c < stage.columns.size(); ++c)
+        if (stage.columns[c] == "ms") return row.values[c];
+    return -1;
+}
+
+// Every method of every stage so far: its time, what it achieved, and which is best so far.
+void methodRows(AppState& s, const CompareTable& table, bool live) {
+    const Theme& t = theme();
+    for (const CompareStage& stage : table.stages) {
+        pushBold();
+        ImGui::TextUnformatted(friendlyStage(stage.name));
+        popBold();
+        if (stage.name == "Colouring") {
+            ImGui::SameLine();
+            ImGui::TextDisabled("(information: how many groups of crops the shelves must be split into)");
+        }
+        if (stage.rows.empty()) {
+            ImGui::TextDisabled("starting...");
+            continue;
+        }
+        const int best = bestRow(stage);
+        if (!ImGui::BeginTable(stage.name.c_str(), 5, ImGuiTableFlags_SizingFixedFit | ImGuiTableFlags_RowBg)) continue;
+        ImGui::TableSetupColumn("method", ImGuiTableColumnFlags_WidthFixed, 300.0f * s.scale);
+        ImGui::TableSetupColumn("time", ImGuiTableColumnFlags_WidthFixed, 80.0f * s.scale);
+        ImGui::TableSetupColumn("result", ImGuiTableColumnFlags_WidthStretch);
+        ImGui::TableSetupColumn("meter", ImGuiTableColumnFlags_WidthFixed, 120.0f * s.scale);
+        ImGui::TableSetupColumn("best", ImGuiTableColumnFlags_WidthFixed, 120.0f * s.scale);
+        for (int i = 0; i < int(stage.rows.size()); ++i) {
+            const CompareRow& row = stage.rows[size_t(i)];
+            ImGui::TableNextRow();
+            ImGui::TableNextColumn();
+            ImGui::TextUnformatted(friendlyMethod(row.name, stage.name));
+            ImGui::SameLine();
+            ImGui::TextDisabled("%s", row.name.c_str());
+            ImGui::TableNextColumn();
+            const double ms = rowMs(stage, row);
+            ImGui::TextDisabled("%s", ms < 0 ? "" : timeText(ms).c_str());
+            ImGui::TableNextColumn();
+            const auto [text, fraction] = describeRow(stage, row);
+            ImGui::TextUnformatted(text.c_str());
+            ImGui::TableNextColumn();
+            if (fraction >= 0) meter(fraction, ImGui::GetContentRegionAvail().x);
+            ImGui::TableNextColumn();
+            if (i == best) chip(stage.name == "Colouring" ? "fewest groups" : live ? "best so far" : "best", t.good);
+        }
+        ImGui::EndTable();
+    }
+}
+
+// One tile of Before -> After. higherBetter: which way is better; the chip names it in words.
+void beforeAfter(const char* id, float width, const char* label, double before, double after, bool higherBetter, const std::string& afterText,
+                 const std::string& beforeText, const std::string& unit) {
+    const double change = after - before;
+    const bool same = std::fabs(change) <= 1e-9 * std::max(1.0, std::fabs(before));
+    const bool better = !same && (change > 0) == higherBetter;
+    const std::string delta = same ? "same" : format("%s by %s%s", better ? "better" : "worse", thousands(std::fabs(change), std::fabs(change) < 1 ? 2 : std::fabs(change) < 10 ? 1 : 0).c_str(),
+                                                     unit.c_str());
+    statTile(id, width, label, afterText, "before: " + beforeText, same ? 0 : better ? 1 : -1, delta);
+}
+
+void drawOptimize(AppState& s) {
+    const Theme& t = theme();
+    beginCard("optimize", 0, "Optimize your farm",
+              "One click tries every method for every step on your farm, keeps the best one for each step, and plans again with them. "
+              "You see the plan before and after.");
+    ImGui::BeginDisabled(s.running || s.optimizing);
+    ImGui::PushStyleColor(ImGuiCol_Button, t.accent);
+    ImGui::PushStyleColor(ImGuiCol_ButtonHovered, darker(t.accent, 0.9f));
+    ImGui::PushStyleColor(ImGuiCol_Text, IM_COL32_WHITE);
+    if (ImGui::Button(s.optimizing ? "Optimizing..." : s.hasOptimize ? "Optimize again" : "Optimize now")) startOptimize(s);
+    ImGui::PopStyleColor(3);
+    ImGui::EndDisabled();
+    ImGui::SameLine();
+    ImGui::AlignTextToFramePadding();
+    ImGui::TextDisabled("Usually 5 to 15 seconds: the Full table method is slow on purpose, it checks every combination.");
+
+    if (s.optimizing && s.optimizeProgress) {
+        int phase;
+        CompareTable table;
+        std::string runningNow;
+        double runningFor;
+        {
+            std::lock_guard<std::mutex> hold(s.optimizeProgress->lock);
+            phase = s.optimizeProgress->phase;
+            table = s.optimizeProgress->table;
+            runningNow = s.optimizeProgress->runningNow;
+            runningFor = std::chrono::duration<double>(std::chrono::steady_clock::now() - s.optimizeProgress->since).count();
+        }
+        const double elapsed = std::chrono::duration<double>(std::chrono::steady_clock::now() - s.optimizeStart).count();
+        int rows = 0;
+        for (const CompareStage& stage : table.stages) rows += int(stage.rows.size());
+        const int done = phase == 0 ? 0 : phase == 1 ? 1 + rows : 17, total = 18;
+
+        ImGui::Spacing();
+        pushBold(ImGui::GetStyle().FontSizeBase * 1.3f);
+        ImGui::Text("Optimizing your farm... %.1f s", elapsed);
+        popBold();
+        const char* const steps[7] = {"Your plan now", "Sales forecast", "Farm rules check", "Choosing crops", "Placing trays", "Planting calendar", "Plan with the best methods"};
+        const int current = phase == 0 ? 0 : phase == 2 ? 6 : 1 + std::max(0, int(table.stages.size()) - 1);
+        for (int i = 0; i < 7; ++i) {
+            if (i > 0) ImGui::SameLine();
+            chip(i < current ? std::string(steps[i]) + ": done" : steps[i], i < current ? t.good : i == current ? t.accent : t.grey);
+        }
+        ImGui::ProgressBar(float(done) / float(total), ImVec2(-FLT_MIN, 0), format("%d of %d steps", done, total).c_str());
+        std::string now = phase == 0 ? "Planning with your methods, to have the before." : phase == 2 ? "Planning again with the best methods." : "";
+        if (!runningNow.empty()) {
+            const size_t colon = runningNow.find(": ");
+            const std::string stage = runningNow.substr(0, colon), method = colon == std::string::npos ? "" : runningNow.substr(colon + 2);
+            now = format("Now: %s, %s (%s) for %.1f s", friendlyStage(stage), friendlyMethod(method, stage), method.c_str(), runningFor);
+        }
+        ImGui::TextDisabled("%s", now.c_str());
+        ImGui::Spacing();
+        methodRows(s, table, true);
+    } else if (s.hasOptimize) {
+        const OptimizeResult& o = s.optimized;
+        const PlanMetrics &b = o.before.metrics, &a = o.after.metrics;
+        const PlanOptions &was = o.before.options, &best = o.best;
+        ImGui::Spacing();
+        if (was.forecast == best.forecast && was.knapsack == best.knapsack && was.packer == best.packer && was.scheduler == best.scheduler)
+            chip("Your methods were already the best.", t.good);
+        else if (s.applyOptimize)
+            chip("The best methods are now in use (see Methods on the left).", t.good);
+
+        // Before -> After
+        pushBold(ImGui::GetStyle().FontSizeBase * 1.12f);
+        ImGui::TextUnformatted("Before \xE2\x86\x92 After");
+        popBold();
+        float w = tileWidth(4);
+        beforeAfter("ba1", w, "Profit per week", b.expectedWeeklyProfit, a.expectedWeeklyProfit, true, thousands(a.expectedWeeklyProfit, 0) + " PKR",
+                    thousands(b.expectedWeeklyProfit, 0) + " PKR", " PKR");
+        ImGui::SameLine();
+        const double trayB = double(o.before.layout.placements.size()), trayA = double(o.after.layout.placements.size());
+        beforeAfter("ba2", w, "Trays on the shelves", trayB, trayA, true, format("%.0f", trayA), format("%.0f", trayB), "");
+        ImGui::SameLine();
+        beforeAfter("ba3", w, "Shelf space used", 100 * b.spaceUtilisation, 100 * a.spaceUtilisation, true, format("%.1f%%", 100 * a.spaceUtilisation),
+                    format("%.1f%%", 100 * b.spaceUtilisation), " points");
+        ImGui::SameLine();
+        beforeAfter("ba4", w, "Contracts on time", b.hardOnTime, a.hardOnTime, true, format("%d of %d", a.hardOnTime, a.hardTotal), format("%d of %d", b.hardOnTime, b.hardTotal), "");
+        beforeAfter("ba5", w, "Market orders filled", b.softServed, a.softServed, true, format("%d of %d", a.softServed, a.softTotal), format("%d of %d", b.softServed, b.softTotal), "");
+        ImGui::SameLine();
+        beforeAfter("ba6", w, "Empty tray-weeks", b.idleSlotWeeks, a.idleSlotWeeks, false, format("%d", a.idleSlotWeeks), format("%d", b.idleSlotWeeks), "");
+        ImGui::SameLine();
+        beforeAfter("ba7", w, "Sales after penalties", b.net, a.net, true, thousands(a.net, 0) + " PKR", thousands(b.net, 0) + " PKR", " PKR");
+        ImGui::SameLine();
+        beforeAfter("ba8", w, "Planning time", o.before.totalSeconds, o.after.totalSeconds, false, format("%.2f s", o.after.totalSeconds),
+                    format("%.2f s", o.before.totalSeconds), " s");
+
+        // The winners
+        ImGui::Spacing();
+        pushBold(ImGui::GetStyle().FontSizeBase * 1.12f);
+        ImGui::TextUnformatted("Best methods for your farm");
+        popBold();
+        if (ImGui::BeginTable("winners", 3, ImGuiTableFlags_SizingFixedFit | ImGuiTableFlags_RowBg | ImGuiTableFlags_BordersInnerH)) {
+            ImGui::TableSetupColumn("Step", ImGuiTableColumnFlags_WidthFixed, 150.0f * s.scale);
+            ImGui::TableSetupColumn("Best method", ImGuiTableColumnFlags_WidthFixed, 330.0f * s.scale);
+            ImGui::TableSetupColumn("Why", ImGuiTableColumnFlags_WidthStretch);
+            ImGui::TableHeadersRow();
+            const std::string steps[4] = {"Sales forecast", "Choosing crops", "Placing trays", "Planting calendar"};
+            const std::string friendlyName[4] = {friendly(best.forecast), friendly(best.knapsack), friendly(best.packer), friendly(best.scheduler)};
+            const std::string technical[4] = {name(best.forecast), name(best.knapsack), name(best.packer), name(best.scheduler)};
+            for (int i = 0; i < 4; ++i) {
+                ImGui::TableNextRow();
+                ImGui::TableNextColumn();
+                ImGui::TextUnformatted(steps[i].c_str());
+                ImGui::TableNextColumn();
+                pushBold();
+                ImGui::TextUnformatted(friendlyName[i].c_str());
+                popBold();
+                ImGui::SameLine();
+                ImGui::TextDisabled("%s", technical[i].c_str());
+                ImGui::TableNextColumn();
+                ImGui::TextWrapped("%s", i < int(o.why.size()) ? o.why[size_t(i)].c_str() : "");
+            }
+            ImGui::EndTable();
+        }
+        ImGui::Spacing();
+        if (ImGui::TreeNodeEx("How every method did", ImGuiTreeNodeFlags_SpanAvailWidth)) {
+            methodRows(s, o.compare, false);
+            ImGui::TreePop();
+        }
+    }
+    endCard();
+}
+
 }  // namespace
 
 void drawCompare(AppState& s) {
     const bool chartOnly = !s.showSidebar && s.convergenceOnly;   // the figure of the genetic algorithm's progress
     const bool scalingOnly = !s.showSidebar && s.scalingOnly;     // the figure of one benchmark suite
+    if (s.showSidebar) {
+        drawOptimize(s);
+        if (!s.details) return;
+        ImGui::Spacing();
+        ImGui::SeparatorText("Details: every algorithm's own numbers");
+    }
     if (!chartOnly && !scalingOnly) {
         if (s.showSidebar) {
             ImGui::BeginDisabled(s.comparing);
@@ -336,7 +679,7 @@ void drawCompare(AppState& s) {
     // How the genetic packer improved, from the last run.
     ImGui::SeparatorText("Genetic algorithm: best layout by generation");
     if (!s.hasResult) {
-        ImGui::TextDisabled("Press Optimize to run the plan first.");
+        ImGui::TextDisabled("Make a plan first.");
     } else if (s.result.pack.convergence.empty()) {
         ImGui::TextDisabled("The last run did not use the genetic packer.");
     } else {
@@ -406,22 +749,24 @@ void drawData(AppState& s) {
                          numberCell(c.cycleWeeks), numberCell(c.harvestWindowWeeks), textCell(format("%s-%s", lightText(c.lightMin), lightText(c.lightMax))),
                          textCell(format("%.0f-%.0f", c.humidityMin, c.humidityMax)), numberCell(c.laborPerWeek, 2), numberCell(c.waterPerWeek, 1),
                          numberCell(c.nutrientPerWeek, 2), numberCell(c.energyPerWeek, 1), numberCell(c.yieldKg, 2), numberCell(c.pricePerKg), numberCell(c.trayCost),
-                         numberCell(c.salvageFraction, 2)});
-    dataTable("crops", {"Id", "Crop", "Category", "Tray cm", "Height cm", "Cycle wk", "Window wk", "Light", "Humidity %", "Labour h", "Water L", "Nutrient L", "Energy kWh",
-                        "Yield kg", "Price PKR/kg", "Tray cost", "Salvage"}, crops,
-              {0.5f, 1.5f, 1.5f, 1.3f, 1.1f, 1.0f, 1.1f, 0.8f, 1.2f, 1.0f, 0.9f, 1.1f, 1.2f, 0.9f, 1.3f, 1.0f, 1.0f});
+                         numberCell(c.salvageFraction, 2), numberCell(c.seedsPerTray)});
+    dimWrapped("Per tray: work, water, plant food and electricity are for one week; harvest is per planting. Leftover share: the part of the price "
+               "a kilo fetches when the market wants no more. Click a header to sort.");
+    dataTable("crops", {"Id", "Crop", "Kind", "Tray cm", "Height cm", "Weeks to grow", "Harvest wk", "Light", "Humidity %", "Work h", "Water L", "Plant food L",
+                        "Power kWh", "Harvest kg", "Price PKR/kg", "Tray cost", "Leftover", "Seeds/tray"}, crops,
+              {0.5f, 1.5f, 1.4f, 1.2f, 1.1f, 1.3f, 1.1f, 0.8f, 1.2f, 0.9f, 0.9f, 1.2f, 1.1f, 1.1f, 1.3f, 1.0f, 1.0f, 1.1f});
 
     ImGui::SeparatorText(format("Shelves (%zu)", sc.shelves.size()).c_str());
     std::vector<DataRow> shelves;
     for (const Shelf& sh : sc.shelves)
         shelves.push_back({numberCell(sh.id), textCell(sh.name), numberCell(sh.rack + 1), numberCell(sh.level), numberCell(sh.width), numberCell(sh.depth), numberCell(sh.clearance),
                            textCell(lightText(sh.light)), numberCell(sh.humidity)});
-    dataTable("shelves", {"Id", "Shelf", "Rack", "Level", "Width cm", "Depth cm", "Clearance cm", "Light", "Humidity %"}, shelves);
+    dataTable("shelves", {"Id", "Shelf", "Rack", "Level", "Width cm", "Depth cm", "Headroom cm", "Light", "Humidity %"}, shelves);
 
     ImGui::SeparatorText(format("Contracts (%zu)", sc.contracts.size()).c_str());
     std::vector<DataRow> contracts;
     for (const Contract& k : sc.contracts)
         contracts.push_back({numberCell(k.id), textCell(k.customer), textCell(sc.crops[size_t(k.cropId)].name), numberCell(k.kgPerWeek, 2), numberCell(k.startWeek),
                              numberCell(k.endWeek), numberCell(k.penaltyPerKg)});
-    dataTable("contracts", {"Id", "Customer", "Crop", "kg/week", "From week", "To week", "Penalty PKR/kg"}, contracts);
+    dataTable("contracts", {"Id", "Customer", "Crop", "kg a week", "From week", "To week", "Penalty per missing kg"}, contracts);
 }

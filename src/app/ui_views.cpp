@@ -1,4 +1,4 @@
-// The tabs that are drawings: Layout, Schedule and Constraints (plan 14.4).
+// The tabs that are drawings: Layout, Schedule and Farm rules (Constraints, plan 14.4).
 #include "ui.h"
 
 #include <algorithm>
@@ -104,13 +104,13 @@ void drawLayout(AppState& s) {
         for (int id : view.shelves) {
             const Shelf& sh = sc.shelves[size_t(id)];
             const ImVec2 p0(x, y), p1(x + float(sh.width) * pxPerCm, y + float(sh.depth) * pxPerCm);
-            dl->AddRectFilled(p0, p1, ImGui::GetColorU32(ImGuiCol_FrameBg));
+            dl->AddRectFilled(p0, p1, theme().track, 4.0f);
             for (int index : onShelf[size_t(id)]) {
                 const Placement& p = r.layout.placements[size_t(index)];
                 const ImVec2 a(p0.x + float(p.x) * pxPerCm, p0.y + float(p.y) * pxPerCm), b(a.x + float(p.w) * pxPerCm, a.y + float(p.d) * pxPerCm);
                 const ImU32 fill = cropColour(p.cropId);
-                dl->AddRectFilled(a, b, fill);
-                dl->AddRect(a, b, darker(fill), 0.0f, 1.5f);
+                dl->AddRectFilled(a, b, fill, 3.0f);
+                dl->AddRect(a, b, darker(fill), 3.0f, 0, 1.5f);
                 const std::string label = fitLabel(sc.crops[size_t(p.cropId)].name, b.x - a.x - 4.0f, b.y - a.y);
                 if (!label.empty()) {
                     const ImVec2 size = ImGui::CalcTextSize(label.c_str());
@@ -121,7 +121,7 @@ void drawLayout(AppState& s) {
                     hoveredShelf = &sh;
                 }
             }
-            dl->AddRect(p0, p1, dimColour, 0.0f, 1.5f);
+            dl->AddRect(p0, p1, dimColour, 4.0f, 0, 1.5f);
             const double percent = 100.0 * double(filled[size_t(id)]) / (double(sh.width) * sh.depth);
             // Both caption lines are cut down until they fit under the rack, so none runs into the next rack or off the window.
             const float rackPx = float(view.widest) * pxPerCm;
@@ -143,10 +143,16 @@ void drawLayout(AppState& s) {
 
     if (!s.showSidebar) return;   // the figure is the racks alone
 
-    // What did not fit.
-    ImGui::SeparatorText("Trays that did not fit");
     int selected = 0;
     for (int n : r.selected) selected += n;
+    const int placed = int(r.layout.placements.size());
+    ImGui::Spacing();
+    if (placed >= selected) ImGui::TextWrapped("Every one of the %d trays the plan chose found a place on the shelves. Hover a tray for its size.", selected);
+    else ImGui::TextWrapped("%d of the %d trays the plan chose found a place; %d did not fit. Show details for which.", placed, selected, selected - placed);
+    if (!s.details) return;
+
+    // What did not fit.
+    ImGui::SeparatorText("Trays that did not fit");
     ImGui::Text("The packer placed %zu of the %d selected trays; the refill then added %d.", r.pack.state.placements.size(), selected, r.refilled);
     bool any = false;
     for (const Crop& c : sc.crops) any = any || r.selected[size_t(c.id)] > r.finalCount[size_t(c.id)];
@@ -174,17 +180,19 @@ void drawLayout(AppState& s) {
     }
 
     // The three packers on this selection.
-    ImGui::SeparatorText("Compare packers");
+    ImGui::SeparatorText("Compare the ways of placing trays (packers)");
     ImGui::BeginDisabled(s.packing || s.running);
-    if (ImGui::Button(s.packing ? "Comparing..." : "Compare packers")) startPackers(s);
+    if (ImGui::Button(s.packing ? "Comparing..." : "Compare them")) startPackers(s);
     ImGui::EndDisabled();
     if (s.hasPackers && ImGui::BeginTable("packers", 7, ImGuiTableFlags_Borders | ImGuiTableFlags_RowBg | ImGuiTableFlags_SizingFixedFit)) {
-        const char* const headers[7] = {"Packer", "Trays", "Placed", "Value PKR/week", "Shelves used", "Utilisation %", "ms"};
+        const char* const headers[7] = {"Method", "Trays", "Placed", "Value PKR/week", "Shelves used", "Space used %", "ms"};
         for (const char* header : headers) ImGui::TableSetupColumn(header);
         ImGui::TableHeadersRow();
         for (const PackerRow& row : s.packers) {
             ImGui::TableNextColumn();
-            ImGui::TextUnformatted(row.name.c_str());
+            ImGui::Text("%s  ", friendlyMethod(row.name));
+            ImGui::SameLine(0, 0);
+            ImGui::TextDisabled("%s", row.name.c_str());
             const std::string cells[6] = {format("%d", row.trays), format("%d", row.placed), thousands(row.value, 1), format("%d", row.shelves),
                                           format("%.1f", row.utilisationPercent), format("%.1f", row.ms)};
             for (const std::string& cell : cells) {
@@ -229,7 +237,9 @@ void drawSchedule(AppState& s) {
         ImGui::TextDisabled("Nothing is planted, so there is nothing to schedule.");
         return;
     }
-    ImGui::TextDisabled("One bar per batch, from planting to harvest. A thick outline marks a contract delivery. The red line is the end of the planting horizon T.");
+    if (!figure)
+        dimWrapped("One bar per planting, from sowing to harvest, one row per tray. A dark outline marks a contract delivery. The red line is the last week "
+                   "you plant in (the plan's horizon). Hover a bar for its dates and worth.");
 
     const float room = ImGui::GetContentRegionAvail().y;
     const float childH = figure ? room : std::max(220.0f * s.scale, room * 0.5f);
@@ -268,21 +278,22 @@ void drawSchedule(AppState& s) {
             dl->AddRectFilled(ImVec2(origin.x + 2.0f, y + 3.0f), ImVec2(origin.x + 2.0f + side, y + 3.0f + side), cropColour(c.id), 2.0f);
             dl->AddText(ImVec2(origin.x + side + 8.0f, y + 3.0f), textColour, c.name.c_str());
             const bool missed = cs.hardOnTime < cs.hardTotal;
-            const std::string stats = format("%d trays | contracts %d / %d on time | spot lots %d / %d served | idle %d slot-weeks", cs.slots, cs.hardOnTime, cs.hardTotal,
-                                             cs.softServed, cs.softTotal, cs.idleSlotWeeks);
+            const std::string stats = format("%d trays  \xC2\xB7  contracts %d of %d on time  \xC2\xB7  market orders %d of %d filled  \xC2\xB7  %d empty tray-weeks",
+                                             cs.slots, cs.hardOnTime, cs.hardTotal, cs.softServed, cs.softTotal, cs.idleSlotWeeks);
             const float nameEnd = origin.x + side + 16.0f + ImGui::CalcTextSize(c.name.c_str()).x;
-            dl->AddText(ImVec2(std::max(left + 4.0f, nameEnd), y + 3.0f), missed ? IM_COL32(235, 90, 90, 255) : textColour, stats.c_str());
+            dl->AddText(ImVec2(std::max(left + 4.0f, nameEnd), y + 3.0f), missed ? theme().critical : textColour, stats.c_str());
             y += headerH;
             continue;
         }
-        if (slotH >= line * 0.9f) dl->AddText(ImVec2(origin.x + 14.0f * s.scale, y + 1.0f), dimColour, format("slot %d", row.slot + 1).c_str());
+        if (slotH >= line * 0.9f) dl->AddText(ImVec2(origin.x + 14.0f * s.scale, y + 1.0f), dimColour, format("tray %d", row.slot + 1).c_str());
         for (const Batch& b : cs.batches) {
             if (b.slot != row.slot) continue;
             const ImVec2 a(left + float(b.start) * perWeek + 1.0f, y + 1.0f), e(left + float(b.end) * perWeek - 1.0f, y + slotH - 1.0f);
             const ImU32 fill = cropColour(c.id);
-            dl->AddRectFilled(a, e, fill);
-            if (cs.lots[size_t(b.lotId)].hard) dl->AddRect(a, e, textColour, 0.0f, slotH >= line ? 2.0f : 1.0f);
-            else dl->AddRect(a, e, darker(fill), 0.0f, 1.0f);
+            const float round = slotH >= line ? 3.0f : 0.0f;
+            dl->AddRectFilled(a, e, fill, round);
+            if (cs.lots[size_t(b.lotId)].hard) dl->AddRect(a, e, textColour, round, 0, slotH >= line ? 2.0f : 1.0f);
+            else dl->AddRect(a, e, darker(fill), round, 0, 1.0f);
             if (ImGui::IsMouseHoveringRect(a, e)) {
                 hotBatch = &b;
                 hotSchedule = &cs;
@@ -293,12 +304,12 @@ void drawSchedule(AppState& s) {
     ImGui::Dummy(ImVec2(right - origin.x + 8.0f, totalH));
     if (hotBatch && ImGui::IsWindowHovered()) {
         const Lot& lot = hotSchedule->lots[size_t(hotBatch->lotId)];
-        ImGui::SetTooltip("%s, slot %d\n%s\nplanted in week %d, harvested in week %d, due in week %d\n%.2f kg, worth %s PKR%s", sc.crops[size_t(hotBatch->cropId)].name.c_str(),
-                          hotBatch->slot + 1, lot.hard ? "contract delivery" : "spot demand", hotBatch->start, hotBatch->end, lot.dueWeek, lot.kg,
+        ImGui::SetTooltip("%s, tray %d\n%s\nplanted in week %d, harvested in week %d, due in week %d\n%.2f kg, worth %s PKR%s", sc.crops[size_t(hotBatch->cropId)].name.c_str(),
+                          hotBatch->slot + 1, lot.hard ? "contract delivery" : "market order", hotBatch->start, hotBatch->end, lot.dueWeek, lot.kg,
                           thousands(lot.value, 0).c_str(), lot.hard ? format(" (a miss costs %s PKR)", thousands(lot.penalty, 0).c_str()).c_str() : "");
     }
     ImGui::EndChild();
-    if (figure) return;
+    if (figure || !s.details) return;
 
     // The lots of each delivery week: what was due and what was delivered.
     std::vector<int> contractDue(size_t(weeks), 0), contractDone(size_t(weeks), 0), spotWanted(size_t(weeks), 0), spotServed(size_t(weeks), 0);
@@ -318,7 +329,7 @@ void drawSchedule(AppState& s) {
         ImGui::TableSetupColumn("Delivery week", ImGuiTableColumnFlags_WidthFixed, 150.0f * s.scale);
         for (int w = firstWeek; w <= lastWeek; ++w) ImGui::TableSetupColumn(format("%d", w).c_str());
         ImGui::TableHeadersRow();
-        const char* const labels[4] = {"Contract lots due", "Contract lots delivered", "Spot lots wanted", "Spot lots served"};
+        const char* const labels[4] = {"Contract deliveries due", "Contract deliveries made", "Market orders expected", "Market orders filled"};
         const std::vector<int>* counts[4] = {&contractDue, &contractDone, &spotWanted, &spotServed};
         for (int k = 0; k < 4; ++k) {
             ImGui::TableNextRow();
@@ -328,7 +339,7 @@ void drawSchedule(AppState& s) {
                 ImGui::TableNextColumn();
                 const int n = (*counts[k])[size_t(w)];
                 const bool fewer = k == 1 && n < contractDue[size_t(w)];   // a contract lot that was not delivered
-                if (fewer) ImGui::PushStyleColor(ImGuiCol_Text, IM_COL32(235, 90, 90, 255));
+                if (fewer) ImGui::PushStyleColor(ImGuiCol_Text, theme().critical);
                 if (n == 0) ImGui::TextDisabled("0");
                 else ImGui::Text("%d", n);
                 if (fewer) ImGui::PopStyleColor();
@@ -338,9 +349,9 @@ void drawSchedule(AppState& s) {
     }
 
     // The weekly use of each resource against its budget.
-    ImGui::SeparatorText("Weekly resource use");
+    ImGui::SeparatorText("Weekly use of each limit");
     const double budget[4] = {sc.budget.labor, sc.budget.water, sc.budget.nutrient, sc.budget.energy};
-    const char* const names[4] = {"labour", "water", "nutrient solution", "energy"};
+    const char* const names[4] = {"work hours", "water", "plant food", "electricity"};
     std::vector<double> weekAxis(size_t(horizon), 0.0), percent[4];
     double top = 110.0;
     for (int t = 0; t < horizon; ++t) weekAxis[size_t(t)] = t;
@@ -350,13 +361,13 @@ void drawSchedule(AppState& s) {
             top = std::max(top, percent[k].back() * 1.08);
         }
     if (ImPlot::BeginPlot("##resources", ImVec2(-1, std::max(ImGui::GetContentRegionAvail().y, 200.0f * s.scale)))) {
-        ImPlot::SetupAxes("week", "% of the weekly budget", ImPlotAxisFlags_AutoFit);
+        ImPlot::SetupAxes("week", "% of the weekly limit", ImPlotAxisFlags_AutoFit);
         ImPlot::SetupAxisLimits(ImAxis_Y1, 0, top, ImPlotCond_Always);
         ImPlot::SetupLegend(ImPlotLocation_SouthEast);
         for (int k = 0; k < 4; ++k)
             if (!percent[k].empty()) ImPlot::PlotLine(names[k], weekAxis.data(), percent[k].data(), horizon, {ImPlotProp_LineWeight, 2.0f});
         const double hundred = 100.0;
-        ImPlot::PlotInfLines("100% of the budget", &hundred, 1, {ImPlotProp_Flags, ImPlotInfLinesFlags_Horizontal});
+        ImPlot::PlotInfLines("100% of the limit", &hundred, 1, {ImPlotProp_Flags, ImPlotInfLinesFlags_Horizontal});
         ImPlot::EndPlot();
     }
 }
@@ -376,7 +387,9 @@ std::string failedChecks(const Crop& c, const Shelf& sh, unsigned char why, int 
     return text;
 }
 
-const char* reasonName(ConflictReason reason) {
+// The report's words in its figure; farmer's words in the app.
+const char* reasonName(ConflictReason reason, bool simple) {
+    if (simple) return reason == ConflictReason::Explicit ? "farm rule" : reason == ConflictReason::Height ? "too tall: would shade it" : "no shelf suits both";
     return reason == ConflictReason::Explicit ? "agronomic rule" : reason == ConflictReason::Height ? "height ratio" : "no shelf both can use";
 }
 
@@ -395,6 +408,21 @@ void drawConstraints(AppState& s) {
     const float line = ImGui::GetTextLineHeight();
     ImDrawList* dl = ImGui::GetWindowDrawList();
     const ImU32 textColour = ImGui::GetColorU32(ImGuiCol_Text);
+    const bool simple = s.showSidebar;   // the figure keeps the report's words
+
+    if (simple) {   // the numbers that matter, in words
+        int pairs = 0;
+        for (int a = 0; a < crops; ++a)
+            for (int b = a + 1; b < crops; ++b) pairs += m.conflict[size_t(a)][size_t(b)] != ConflictReason::None ? 1 : 0;
+        const float w = (ImGui::GetContentRegionAvail().x - 2 * ImGui::GetStyle().ItemSpacing.x) / 3;
+        statTile("ruled", w, "Crop-shelf pairs ruled out", format("%lld of %lld", m.pairsTotal - m.pairsCompatible, m.pairsTotal),
+                 "too tall, wrong light or humidity, or the tray does not fit; checked before planning");
+        ImGui::SameLine();
+        statTile("pairs", w, "Crops that can't share a shelf", format("%d pairs", pairs), "a farm rule, one would shade the other, or no shelf suits both");
+        ImGui::SameLine();
+        statTile("groups", w, "Shelf groups needed", format("%d", r.colours.dsatur), "crops in one group may share shelves; each shelf holds one group");
+        ImGui::Spacing();
+    }
 
     // The conflict graph: crops on a circle, coloured by their DSATUR class, with an edge for every pair that may not share a shelf.
     const std::vector<int> colourClass = colourDsatur(m.adjacency);
@@ -436,25 +464,29 @@ void drawConstraints(AppState& s) {
     }
     ImGui::Dummy(ImVec2(box, box));
     if (hoveredNode >= 0 && ImGui::IsWindowHovered()) {
-        std::string text = format("%s: colour class %d", sc.crops[size_t(hoveredNode)].name.c_str(), colourClass[size_t(hoveredNode)] + 1);
+        std::string text = format(simple ? "%s: shelf group %d" : "%s: colour class %d", sc.crops[size_t(hoveredNode)].name.c_str(), colourClass[size_t(hoveredNode)] + 1);
         for (int other : m.adjacency[size_t(hoveredNode)])
-            text += format("\nconflicts with %s (%s)", sc.crops[size_t(other)].name.c_str(), reasonName(m.conflict[size_t(hoveredNode)][size_t(other)]));
+            text += format("\nconflicts with %s (%s)", sc.crops[size_t(other)].name.c_str(), reasonName(m.conflict[size_t(hoveredNode)][size_t(other)], simple));
         ImGui::SetTooltip("%s", text.c_str());
     }
 
     // Beside it: the legend and the numbers.
     ImGui::SameLine();
     ImGui::BeginGroup();
-    ImGui::SeparatorText("Edges: why two crops may not share a shelf");
+    ImGui::SeparatorText(simple ? "Lines: why two crops can't share a shelf" : "Edges: why two crops may not share a shelf");
     const ConflictReason reasons[3] = {ConflictReason::Explicit, ConflictReason::Height, ConflictReason::NoCommonShelf};
     for (ConflictReason why : reasons) {
         const ImVec2 here = ImGui::GetCursorScreenPos();
         dl->AddLine(ImVec2(here.x, here.y + line / 2), ImVec2(here.x + 32.0f * s.scale, here.y + line / 2), reasonColour(why), 3.0f);
         ImGui::Dummy(ImVec2(32.0f * s.scale, line));
         ImGui::SameLine();
-        ImGui::Text("%s: %d pairs", reasonName(why), pairsByReason[int(why)]);
+        ImGui::Text("%s: %d pairs", reasonName(why, simple), pairsByReason[int(why)]);
     }
-    ImGui::TextDisabled("Node colour and number: the DSATUR colour class. Hover a node for its conflicts.");
+    ImGui::TextDisabled(simple ? "Circle colour and number: the crop's shelf group. Hover a crop to see what it clashes with."
+                               : "Node colour and number: the DSATUR colour class. Hover a node for its conflicts.");
+    if (simple && !s.details) {
+        ImGui::EndGroup();
+    } else {
     ImGui::SeparatorText("Pruning");
     ImGui::Text("%lld of %lld crop-shelf pairs can be used (%.0f%% pruned).", m.pairsCompatible, m.pairsTotal,
                 m.pairsTotal > 0 ? 100.0 * double(m.pairsTotal - m.pairsCompatible) / double(m.pairsTotal) : 0.0);
@@ -463,14 +495,15 @@ void drawConstraints(AppState& s) {
                 r.colours.exactProven ? "proven" : "the search was cut off", r.colours.exactNodes);
     ImGui::TextDisabled("Crops of one colour class may share shelves; each shelf holds one class.");
     ImGui::EndGroup();
+    }
 
     // Which crop may stand on which shelf.
-    ImGui::SeparatorText("Crops and shelves");
+    ImGui::SeparatorText(simple ? "Which crop can go on which shelf (hover a cross for why not)" : "Crops and shelves");
     const int shelves = int(sc.shelves.size());
     if (!ImGui::BeginTable("compat", 2 + shelves, ImGuiTableFlags_Borders | ImGuiTableFlags_RowBg | ImGuiTableFlags_SizingFixedFit)) return;
     ImGui::TableSetupColumn("Crop", ImGuiTableColumnFlags_WidthFixed, 150.0f * s.scale);
     for (const Shelf& sh : sc.shelves) ImGui::TableSetupColumn(sh.name.c_str());
-    ImGui::TableSetupColumn("Max trays");
+    ImGui::TableSetupColumn(simple ? "Most trays" : "Max trays");
     ImGui::TableHeadersRow();
     for (const Crop& c : sc.crops) {
         ImGui::TableNextRow();

@@ -1,6 +1,9 @@
 #pragma once
 // The desktop app (plan section 14): its state, the worker threads that run the plan, and the functions that draw it.
+#include <chrono>
 #include <future>
+#include <memory>
+#include <mutex>
 #include <string>
 #include <vector>
 
@@ -10,7 +13,7 @@
 #include "generator.h"
 #include "pipeline.h"
 
-enum Tab { TabOverview, TabLayout, TabSchedule, TabForecast, TabConstraints, TabCompare, TabData, TabCount };
+enum Tab { TabOverview, TabFarm, TabLayout, TabSchedule, TabForecast, TabConstraints, TabCompare, TabData, TabCount };
 extern const char* const kTabNames[TabCount];
 
 // One row of the "Compare packers" table of the Layout tab.
@@ -18,6 +21,31 @@ struct PackerRow {
     std::string name;
     int trays = 0, placed = 0, shelves = 0;
     double value = 0, utilisationPercent = 0, ms = 0;
+};
+
+// What the Optimize worker has done so far; the worker writes it, the window copies it each frame.
+struct OptimizeProgress {
+    std::mutex lock;
+    int phase = 0;                               // 0: the plan as it is, 1: comparing every method, 2: the plan with the best methods
+    CompareTable table;                          // the comparison so far, the open stage included
+    std::string runningNow;                      // the method running now ("Packing: Genetic algorithm"), empty between methods
+    std::chrono::steady_clock::time_point since = std::chrono::steady_clock::now();   // when runningNow started
+};
+
+// The result of Optimize: the plan before and after, the best method of each stage and why it won.
+struct OptimizeResult {
+    PlanResult before, after;
+    PlanOptions best;
+    Scenario scenario;                           // the copy the worker planned
+    CompareTable compare;
+    std::vector<std::string> why;                // one line per stage, in the order forecast, crops, trays, calendar
+};
+
+// The weekly profit of the plan made with one forecast method (the Forecast tab's bar chart).
+struct ForecastProfit {
+    ForecastMethod method = ForecastMethod::Auto;
+    double weeklyProfit = 0;
+    int fellBack = 0;                            // crops where the method could not be fitted, so the automatic choice was used
 };
 
 struct AppState {
@@ -47,12 +75,31 @@ struct AppState {
     std::string benchStatus;                     // why there are none, for the tab
     int benchSuite = 0;                          // the suite on show
 
-    // The workers (plan 14.2): each gets copies and returns a value, so nothing is shared and nothing is locked.
+    // The workers (plan 14.2): each gets copies and returns a value; only Optimize also shares its progress (below).
     std::future<PlanResult> pending;
     Scenario pendingScenario;
     std::future<CompareTable> pendingCompare;
     std::future<std::vector<PackerRow>> pendingPackers;
     bool running = false, comparing = false, packing = false;
+
+    // Optimize (Compare & optimize tab): one worker that compares every method and plans with the best ones. The progress is the
+    // one thing a worker shares with the window, behind its mutex.
+    std::future<OptimizeResult> pendingOptimize;
+    std::shared_ptr<OptimizeProgress> optimizeProgress;
+    std::chrono::steady_clock::time_point optimizeStart;
+    bool optimizing = false, hasOptimize = false;
+    bool applyOptimize = true;                   // false in screenshot mode: the figures keep the starting plan
+    OptimizeResult optimized;
+
+    // Profit per forecast method (Forecast tab).
+    std::future<std::vector<ForecastProfit>> pendingProfits;
+    bool profiting = false, hasProfits = false;
+    std::vector<ForecastProfit> profits;
+
+    // My farm: the week on show and the playback.
+    int farmWeek = 0, farmRack = 0;
+    bool farmPlaying = false;
+    double farmNextStep = 0;                     // ImGui::GetTime() at which playback shows the next week
     bool dirty = true, autoRun = true, requestRun = false;
     int runsFinished = 0;                        // runs that ended, with a result or with an error (the self-test counts them)
 
@@ -61,6 +108,7 @@ struct AppState {
 
     // The window.
     float scale = 1;
+    bool details = false;                        // "Show details": the expert tables and charts as well as the simple view
     bool showSidebar = true;                     // false: only the selected tab, for the figures of the report
     bool convergenceOnly = false;                // with the sidebar hidden: the convergence chart alone
     bool scalingOnly = false;                    // with the sidebar hidden: the charts of one benchmark suite alone (fig_bench_<suite>)
@@ -85,12 +133,20 @@ void runSync(AppState& s);
 // The buttons of the Compare and Layout tabs: start a worker unless one is already running (and, for the packers, there is a result).
 void startCompare(AppState& s);
 void startPackers(AppState& s);
+// Optimize: the plan as it is, every method compared, the best of each stage chosen, the plan again with them; applied when done
+// (unless s.applyOptimize is false). Profits: the plan once per forecast method.
+void startOptimize(AppState& s);
+void startForecastProfits(AppState& s);
+OptimizeResult optimizeNow(const Scenario& scenario, const PlanOptions& options, OptimizeProgress* progress = nullptr);
+int bestRow(const CompareStage& stage);          // the row Optimize picks in a stage of compareAll (Colouring: fewest groups); -1 when none
+std::vector<ForecastProfit> forecastProfits(const Scenario& scenario, const PlanOptions& options);
 
 // The whole window: the sidebar and the tab bar.
 void drawApp(AppState& s);
 
 // One function per tab (ui_tabs.cpp and ui_views.cpp).
 void drawOverview(AppState& s);
+void drawFarm(AppState& s);
 void drawLayout(AppState& s);
 void drawSchedule(AppState& s);
 void drawForecast(AppState& s);
@@ -110,3 +166,58 @@ void dimWrapped(const std::string& text);        // wrapped text in the disabled
 void cropLabel(int cropId, const std::string& name, bool dim);   // a square in the crop's colour, then its name
 bool needResult(const AppState& s);              // draws "press Optimize" and returns true when there is no result yet
 void setStatus(AppState& s, const std::string& text, bool isError);
+
+// Farmer words for the methods; the technical name (core name()) is shown beside them in small grey type.
+const char* friendly(ForecastMethod method);
+const char* friendly(KnapsackAlgo algo);
+const char* friendly(PackAlgo algo);
+const char* friendly(SchedAlgo algo);
+// Any row name of compareAll (stage: the stage's name, which tells the exact scheduler from the exact colouring); the name itself
+// when unknown, so the result lives as long as coreName.
+const char* friendlyMethod(const std::string& coreName, const std::string& stage = "");
+const char* friendlyStage(const std::string& stage);       // "Packing" -> "Placing trays"
+
+// One week of the My farm simulation. Income is the value of the lots delivered (due) that week, penalties those of the contract
+// lots missed that week, costs the running cost of every tray growing that week; summed over the weeks, income - penalties is
+// the plan's net (PlanMetrics::net).
+struct FarmWeek {
+    double income = 0, cost = 0, penalty = 0, harvestKg = 0;
+    long long seedsSown = 0;                     // seeds planted this week
+};
+std::vector<FarmWeek> farmWeeks(const Scenario& planned, const PlanResult& result);   // weeks 0 .. horizon + longest cycle - 1
+
+// Running cost of one tray for one growing week, PKR: the knapsack's formula (plan 9.3).
+double trayWeekCost(const Crop& crop, const Resources& unitCost);
+
+// ---- look (ui_style.cpp) ----------------------------------------------------------------------------------------------
+
+struct Theme {
+    bool light = false;
+    ImU32 page, card, border, raised, track, text, text2, accent, grey;
+    ImU32 good, warning, serious, critical, goodText;   // status colours, always shown with a word
+};
+const Theme& theme();
+void applyTheme(bool light, float scale);        // ImGui and ImPlot colours and sizes
+void loadFonts();                                // Segoe UI and Segoe UI Semibold when present
+void pushBold(float size = 0);                   // the semibold font (or the normal one) at size (0: the current size)
+void popBold();
+
+bool beginCard(const char* id, float width = 0, const char* title = nullptr, const char* subtitle = nullptr);   // always call endCard
+void endCard();
+// A tile: a muted label, a big value, a line of detail, and an optional chip (delta > 0 better, < 0 worse, 0 none).
+void statTile(const char* id, float width, const char* label, const std::string& value, const std::string& detail, int delta = 0,
+              const std::string& deltaText = "");
+void chip(const std::string& text, ImU32 dot = 0, ImU32 fill = 0);   // a rounded label; dot draws a small coloured circle first
+void meter(float fraction, float width, ImU32 colour = 0, float height = 8);   // a rounded bar over its track
+struct BarItem {
+    std::string label, sub, value;               // the name, a grey line under it, the number at the bar's tip
+    double amount = 0;
+    bool emphasis = false;                       // the one accent bar; the rest are grey
+    std::string tooltip;
+};
+void barList(const char* id, const std::vector<BarItem>& items, float labelWidth);   // ranked horizontal bars, values at the tips
+// Columns over track columns: grey before firstFuture, accent from it; a dashed reference line when refValue > 0.
+void columnChart(const char* id, const std::vector<double>& values, int firstFuture, const std::vector<std::string>& xLabels, double refValue,
+                 const std::string& refLabel, float height, const char* unit);
+int pillNav(const char* const* names, int count, int selected);   // returns the pill clicked, or -1
+bool toggle(const char* label, bool* value);     // a switch

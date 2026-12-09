@@ -8,7 +8,9 @@
 #include "imgui_impl_opengl3.h"
 #include "implot.h"
 
+#include <algorithm>
 #include <chrono>
+#include <cmath>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
@@ -76,8 +78,9 @@ static void renderFrame(GLFWwindow* window, AppState& state, bool light) {
     int w = 0, h = 0;
     glfwGetFramebufferSize(window, &w, &h);
     glViewport(0, 0, w, h);
-    if (light) glClearColor(0.94f, 0.94f, 0.94f, 1.0f);
-    else glClearColor(0.10f, 0.10f, 0.12f, 1.0f);
+    (void)light;
+    const ImVec4 page = ImGui::ColorConvertU32ToFloat4(theme().page);
+    glClearColor(page.x, page.y, page.z, 1.0f);
     glClear(GL_COLOR_BUFFER_BIT);
     ImGui_ImplOpenGL3_RenderDrawData(ImGui::GetDrawData());
 }
@@ -89,6 +92,7 @@ struct Shot {
     int tab;
     bool sidebar, convergenceOnly;
     int benchSuite;   // the benchmark suite to show alone (an index into AppState::bench), or -1
+    bool simple = false;   // the farmer's view; the others show the details, which the report's captions describe
 };
 
 // The figures with the sidebar hidden are the ones the report uses: the benchmark figures (fig_bench_<suite>) come last, one for
@@ -101,11 +105,17 @@ static std::vector<Shot> shotList(const AppState& state) {
         {"fig_forecast", TabForecast, false, false, -1},      {"fig_constraints", TabConstraints, false, false, -1}, {"fig_compare", TabCompare, false, false, -1},
         {"fig_convergence", TabCompare, false, true, -1}};
     for (size_t i = 0; i < state.bench.size(); ++i) shots.push_back({"fig_bench_" + state.bench[i].suite, TabCompare, false, false, int(i)});
+    // The farmer's view of the pages that have one, for the README.
+    for (const auto& [name, tab] : {std::pair<const char*, int>{"ui_farm", TabFarm}, {"ui_optimize", TabCompare}, {"ui_overview_simple", TabOverview},
+                                    {"ui_forecast_simple", TabForecast}})
+        shots.push_back({name, tab, true, false, -1, true});
     return shots;
 }
 
 static int runScreenshots(GLFWwindow* window, AppState& state, bool light, const std::string& dir) {
-    runSync(state);   // the plan, the comparison and the packer table, all before the first shot
+    state.applyOptimize = false;   // Optimize is shown, never applied: the figures keep the starting plan
+    runSync(state);   // the plan, the comparison, the packer table, Optimize and the forecast profits, all before the first shot
+    state.farmWeek = state.planned.horizonWeeks / 2;
     std::error_code ec;
     std::filesystem::create_directories(dir, ec);
     int failed = 0;
@@ -118,6 +128,8 @@ static int runScreenshots(GLFWwindow* window, AppState& state, bool light, const
         state.showSidebar = shot.sidebar;
         state.convergenceOnly = shot.convergenceOnly;
         state.scalingOnly = shot.benchSuite >= 0;
+        state.details = !shot.simple;
+        state.hasOptimize = shot.simple || shot.tab != TabCompare;   // the report's Compare shot shows the tables, not Optimize's result
         if (shot.benchSuite >= 0) state.benchSuite = shot.benchSuite;
         glfwPollEvents();
         for (int i = 0; i < 4; ++i) {   // four frames let layouts and plot axes settle
@@ -143,7 +155,8 @@ struct SelfTest {
     std::string error;
     bool done = false;
 
-    void next() { ++step; frames = 0; stepStart = std::chrono::steady_clock::now(); }
+    // frames is -1 here because selfTestFrame adds one after the step that called next(): the next step starts at frame 0.
+    void next() { ++step; frames = -1; stepStart = std::chrono::steady_clock::now(); }
     void check(bool ok, const char* what) { if (!ok && error.empty()) error = what; }
 };
 
@@ -181,14 +194,45 @@ static void selfTestFrame(AppState& s, SelfTest& t) {
         case 3:
             if (s.hasCompare && s.hasPackers && !s.comparing && !s.packing) {
                 t.check(s.compare.stages.size() == 5 && s.packers.size() == 3, "the comparison is incomplete");
+                startOptimize(s);
+                s.requestTab = TabCompare;   // so the live progress is drawn while it runs
                 t.next();
             }
             break;
-        case 4: {   // every tab for two frames; the frame after the request is the one in which the tab opens
+        case 4:   // Optimize applies the best method of each stage
+            if (!s.optimizing) {
+                t.check(s.hasOptimize, "Optimize did not finish");
+                const OptimizeResult& o = s.optimized;
+                t.check(o.compare.stages.size() == 5 && o.why.size() == 4, "Optimize's comparison is incomplete");
+                for (const CompareStage& stage : o.compare.stages) {
+                    const int best = bestRow(stage);
+                    if (stage.name == "Crop selection") t.check(o.best.knapsack == static_cast<KnapsackAlgo>(best), "Optimize did not pick the best crop selection");
+                    if (stage.name == "Packing") t.check(o.best.packer == static_cast<PackAlgo>(best), "Optimize did not pick the best packer");
+                    if (stage.name == "Scheduling") t.check(o.best.scheduler == static_cast<SchedAlgo>(best), "Optimize did not pick the best scheduler");
+                }
+                const PlanOptions& now = s.result.options;
+                t.check(now.knapsack == o.best.knapsack && now.packer == o.best.packer && now.scheduler == o.best.scheduler && now.forecast == ForecastMethod::Auto &&
+                            s.options.packer == o.best.packer,
+                        "Optimize's methods were not applied");
+                t.check(o.after.metrics.expectedWeeklyProfit == s.result.metrics.expectedWeeklyProfit, "the plan on show is not Optimize's");
+                startForecastProfits(s);
+                t.next();
+            }
+            break;
+        case 5:   // the profit of each forecast method, and the farm simulation's money adds up to the plan's
+            if (!s.profiting) {
+                t.check(s.hasProfits && s.profits.size() == 5, "the forecast profits are missing");
+                double net = 0;
+                for (const FarmWeek& w : farmWeeks(s.planned, s.result)) net += w.income - w.penalty;
+                t.check(std::fabs(net - s.result.metrics.net) <= 1e-6 * std::max(1.0, std::fabs(net)), "the farm simulation does not add up to the plan's net");
+                t.next();
+            }
+            break;
+        case 6: {   // every tab for two frames; the frame after the request is the one in which the tab opens
             const int tab = t.frames / 3;
             if (tab >= TabCount) t.done = true;
             else if (t.frames % 3 == 0) s.requestTab = tab;
-            else if (t.frames % 3 == 2) t.check(s.tab == tab, "a tab did not open");
+            else if (t.frames % 3 == 2 && s.tab != tab && t.error.empty()) t.error = "tab " + std::to_string(tab) + " did not open (showing " + std::to_string(s.tab) + ")";
             break;
         }
         default: break;
@@ -244,18 +288,9 @@ int main(int argc, char** argv) {
     io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard;
     if (shot) io.ConfigFlags |= ImGuiConfigFlags_NoMouse;   // a pointer left over the window would show a tooltip in the picture
 
-    ImGuiStyle& style = ImGui::GetStyle();
-    if (light) {
-        ImGui::StyleColorsLight();
-        ImPlot::StyleColorsLight();
-    } else {
-        ImGui::StyleColorsDark();
-        ImPlot::StyleColorsDark();
-    }
-    style.ScaleAllSizes(scale);
-    style.FontScaleDpi = scale;
-    const char* segoe = "C:\\Windows\\Fonts\\segoeui.ttf";
-    if (std::filesystem::exists(segoe) && io.Fonts->AddFontFromFileTTF(segoe)) style.FontSizeBase = 17.0f;
+    applyTheme(light, scale);
+    ImGui::GetStyle().FontScaleDpi = scale;
+    loadFonts();
 
     ImGui_ImplGlfw_InitForOpenGL(window, true);
     ImGui_ImplOpenGL3_Init(nullptr);
