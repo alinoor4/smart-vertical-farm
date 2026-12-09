@@ -3,6 +3,7 @@
 // knapsack, pack the trays onto the shelves, fill what is left over, and schedule every crop's harvests.
 #include <array>
 #include <cstddef>
+#include <functional>
 #include <string>
 #include <utility>
 #include <vector>
@@ -119,4 +120,8 @@ struct CompareTable {
 // Knapsack: the three algorithms on the scenario's problem. Packing: the three packers on the branch-and-bound selection.
 // Scheduling: the three schedulers on the plan of that selection packed with First-Fit Decreasing and refilled.
 // The options give the forecast method, the switched-off resources, the limits and the genetic parameters. Throws like runPipeline.
-CompareTable compareAll(const Scenario& scenario, const PlanOptions& options = PlanOptions());
+// progress, when given, is called on the calling thread before each algorithm starts (runningNow names the stage and the
+// algorithm) and after each row is added (runningNow empty), with the table so far, the open stage included. It only reports:
+// the table is the same with or without it.
+using CompareProgress = std::function<void(const CompareTable& soFar, const std::string& runningNow)>;
+CompareTable compareAll(const Scenario& scenario, const PlanOptions& options = PlanOptions(), const CompareProgress& progress = {});

@@ -29,6 +29,7 @@ struct Crop {
     double pricePerKg = 0;
     double trayCost = 0;             // seed and substrate, per tray per cycle
     double salvageFraction = 0.2;    // share of the price obtained for unsold surplus
+    int seedsPerTray = 0;            // seeds (or seedlings) sown in one tray per planting; shown in the app, not used by the planner
 };
 
 struct Shelf {

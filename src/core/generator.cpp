@@ -32,6 +32,10 @@ const CatalogRow catalog[catalogSize] = {
     {"Cherry Tomato", "fruiting",    60, 60, 70, 12, 1, High, High, 55, 70, 0.40, 20, 0.25, 9.0, 7.0,  1700, 400, 3.5},
 };
 
+// Seeds (or seedlings) per tray, by catalogue row. Sample values for the app's farm view; kept out of CatalogRow so that it still
+// mirrors reference_model.py, which does not need them.
+const int seedsPerTray[catalogSize] = {24, 400, 12, 16, 500, 40, 20, 300, 3000, 450, 8, 2};
+
 // Plan section 6.2: four rack templates of four levels each, level 1 (bottom) first.
 struct RackTemplate { int width, depth; double humidity; int clearance[4]; Light light[4]; };
 const RackTemplate rackTemplates[4] = {
@@ -75,6 +79,7 @@ Scenario generateScenario(const GeneratorParams& p) {
         c.humidityMin = row.humidityMin; c.humidityMax = row.humidityMax;
         c.laborPerWeek = row.labor; c.waterPerWeek = row.water; c.nutrientPerWeek = row.nutrient; c.energyPerWeek = row.energy;
         c.yieldKg = row.yieldKg; c.pricePerKg = row.pricePerKg; c.trayCost = row.trayCost;
+        c.seedsPerTray = seedsPerTray[i % catalogSize];
         double demand = row.baseDemand;
         double jitter = p.jitter;
         if (i >= catalogSize) {   // a variant of a catalogue crop: "Lettuce B"

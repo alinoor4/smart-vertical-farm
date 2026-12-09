@@ -16,7 +16,7 @@
 // field's JSON type if a hand-edited file ever hits this.
 NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(Crop, id, name, category, trayW, trayD, canRotate, height, cycleWeeks,
     harvestWindowWeeks, lightMin, lightMax, humidityMin, humidityMax, laborPerWeek, waterPerWeek, nutrientPerWeek,
-    energyPerWeek, yieldKg, pricePerKg, trayCost, salvageFraction)
+    energyPerWeek, yieldKg, pricePerKg, trayCost, salvageFraction, seedsPerTray)
 NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(Shelf, id, name, rack, level, width, depth, clearance, light, humidity)
 NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(Resources, labor, water, nutrient, energy)
 NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(Contract, id, customer, cropId, kgPerWeek, startWeek, endWeek, penaltyPerKg)
@@ -85,6 +85,7 @@ std::vector<std::string> validateScenario(const Scenario& s) {
         nonNegative("harvestWindowWeeks", c.harvestWindowWeeks);
         nonNegative("pricePerKg", c.pricePerKg);
         nonNegative("trayCost", c.trayCost);
+        nonNegative("seedsPerTray", c.seedsPerTray);
         nonNegative("laborPerWeek", c.laborPerWeek);
         nonNegative("waterPerWeek", c.waterPerWeek);
         nonNegative("nutrientPerWeek", c.nutrientPerWeek);

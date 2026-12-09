@@ -18,7 +18,7 @@
 static auto key(const Crop& c) {
     return std::tie(c.id, c.name, c.category, c.trayW, c.trayD, c.canRotate, c.height, c.cycleWeeks, c.harvestWindowWeeks,
                     c.lightMin, c.lightMax, c.humidityMin, c.humidityMax, c.laborPerWeek, c.waterPerWeek, c.nutrientPerWeek,
-                    c.energyPerWeek, c.yieldKg, c.pricePerKg, c.trayCost, c.salvageFraction);
+                    c.energyPerWeek, c.yieldKg, c.pricePerKg, c.trayCost, c.salvageFraction, c.seedsPerTray);
 }
 static auto key(const Shelf& s) { return std::tie(s.id, s.name, s.rack, s.level, s.width, s.depth, s.clearance, s.light, s.humidity); }
 static auto key(const Resources& r) { return std::tie(r.labor, r.water, r.nutrient, r.energy); }

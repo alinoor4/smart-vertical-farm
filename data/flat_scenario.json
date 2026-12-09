@@ -40,7 +40,8 @@
       "yieldKg": 1.8,
       "pricePerKg": 1100.0,
       "trayCost": 80.0,
-      "salvageFraction": 0.2
+      "salvageFraction": 0.2,
+      "seedsPerTray": 24
     },
     {
       "id": 1,
@@ -63,7 +64,8 @@
       "yieldKg": 1.2,
       "pricePerKg": 1300.0,
       "trayCost": 50.0,
-      "salvageFraction": 0.2
+      "salvageFraction": 0.2,
+      "seedsPerTray": 400
     },
     {
       "id": 2,
@@ -86,7 +88,8 @@
       "yieldKg": 2.6,
       "pricePerKg": 1200.0,
       "trayCost": 90.0,
-      "salvageFraction": 0.2
+      "salvageFraction": 0.2,
+      "seedsPerTray": 12
     },
     {
       "id": 3,
@@ -109,7 +112,8 @@
       "yieldKg": 1.7,
       "pricePerKg": 900.0,
       "trayCost": 60.0,
-      "salvageFraction": 0.2
+      "salvageFraction": 0.2,
+      "seedsPerTray": 16
     },
     {
       "id": 4,
@@ -132,7 +136,8 @@
       "yieldKg": 0.9,
       "pricePerKg": 1800.0,
       "trayCost": 45.0,
-      "salvageFraction": 0.2
+      "salvageFraction": 0.2,
+      "seedsPerTray": 500
     },
     {
       "id": 5,
@@ -155,7 +160,8 @@
       "yieldKg": 0.9,
       "pricePerKg": 2600.0,
       "trayCost": 90.0,
-      "salvageFraction": 0.2
+      "salvageFraction": 0.2,
+      "seedsPerTray": 40
     },
     {
       "id": 6,
@@ -178,7 +184,8 @@
       "yieldKg": 0.8,
       "pricePerKg": 1500.0,
       "trayCost": 50.0,
-      "salvageFraction": 0.2
+      "salvageFraction": 0.2,
+      "seedsPerTray": 20
     },
     {
       "id": 7,
@@ -201,7 +208,8 @@
       "yieldKg": 0.6,
       "pricePerKg": 1900.0,
       "trayCost": 40.0,
-      "salvageFraction": 0.2
+      "salvageFraction": 0.2,
+      "seedsPerTray": 300
     },
     {
       "id": 8,
@@ -224,7 +232,8 @@
       "yieldKg": 0.3,
       "pricePerKg": 5000.0,
       "trayCost": 250.0,
-      "salvageFraction": 0.2
+      "salvageFraction": 0.2,
+      "seedsPerTray": 3000
     },
     {
       "id": 9,
@@ -247,7 +256,8 @@
       "yieldKg": 0.45,
       "pricePerKg": 3200.0,
       "trayCost": 220.0,
-      "salvageFraction": 0.2
+      "salvageFraction": 0.2,
+      "seedsPerTray": 450
     },
     {
       "id": 10,
@@ -270,7 +280,8 @@
       "yieldKg": 3.5,
       "pricePerKg": 2400.0,
       "trayCost": 600.0,
-      "salvageFraction": 0.2
+      "salvageFraction": 0.2,
+      "seedsPerTray": 8
     },
     {
       "id": 11,
@@ -293,7 +304,8 @@
       "yieldKg": 7.0,
       "pricePerKg": 1700.0,
       "trayCost": 400.0,
-      "salvageFraction": 0.2
+      "salvageFraction": 0.2,
+      "seedsPerTray": 2
     }
   ],
   "shelves": [

@@ -385,8 +385,9 @@ PlanResult runPipeline(const Scenario& scenario, const PlanOptions& options) {
 
 // ---- compareAll -------------------------------------------------------------------------------------------------
 
-CompareTable compareAll(const Scenario& scenario, const PlanOptions& options) {
+CompareTable compareAll(const Scenario& scenario, const PlanOptions& options, const CompareProgress& progress) {
     checkScenario(scenario);
+    if (progress) progress(CompareTable(), "Sales forecast: every method on the order history");
     const size_t crops = scenario.crops.size();
     const std::vector<ForecastResult> forecasts = forecastAll(scenario, options.forecast);
     const ConstraintModel constraints = buildConstraints(scenario);
@@ -395,6 +396,13 @@ CompareTable compareAll(const Scenario& scenario, const PlanOptions& options) {
     const CropValues values = valuesByCrop(problem, crops);
     auto milliseconds = [](Clock::time_point since) { return 1000.0 * secondsSince(since); };
     CompareTable table;
+    // Hands the table so far, with the stage still being filled, to progress.
+    auto report = [&](const CompareStage& open, const std::string& runningNow) {
+        if (!progress) return;
+        CompareTable soFar = table;
+        soFar.stages.push_back(open);
+        progress(soFar, runningNow);
+    };
 
     {   // forecast: hold-out errors per method, averaged over the crops where the method could be fitted
         CompareStage stage{"Forecast", {"crops scored", "MAE", "RMSE", "sMAPE %", "chosen for crops"}, {}};
@@ -408,20 +416,25 @@ CompareTable compareAll(const Scenario& scenario, const PlanOptions& options) {
             }
             const double n = scored > 0 ? scored : 1;
             stage.rows.push_back({name(static_cast<ForecastMethod>(m)), {double(scored), mae / n, rmse / n, smape / n, double(chosen)}, ""});
+            report(stage, "");
         }
         table.stages.push_back(stage);
     }
     {   // colouring of the conflict graph
         CompareStage stage{"Colouring", {"colour groups", "proven", "nodes", "ms"}, {}};
+        report(stage, "Colouring: Welsh-Powell");
         auto since = Clock::now();
         const std::vector<int> wp = colourWelshPowell(constraints.adjacency);
         stage.rows.push_back({"Welsh-Powell", {double(*std::max_element(wp.begin(), wp.end()) + 1), 0, 0, milliseconds(since)}, "a heuristic"});
+        report(stage, "Colouring: DSATUR");
         since = Clock::now();
         const std::vector<int> ds = colourDsatur(constraints.adjacency);
         stage.rows.push_back({"DSATUR", {double(*std::max_element(ds.begin(), ds.end()) + 1), 0, 0, milliseconds(since)}, "a heuristic"});
+        report(stage, "Colouring: exact");
         since = Clock::now();
         const ExactColouring exact = colourExact(constraints.adjacency);
         stage.rows.push_back({"exact", {double(exact.colours), exact.proven ? 1.0 : 0.0, double(exact.nodes), milliseconds(since)}, exact.proven ? "" : "node limit reached"});
+        report(stage, "");
         table.stages.push_back(stage);
     }
     KnapsackResult bnb;
@@ -430,15 +443,24 @@ CompareTable compareAll(const Scenario& scenario, const PlanOptions& options) {
         KnapsackResult results[3];
         double ms[3];
         const KnapsackAlgo algos[3] = {KnapsackAlgo::Greedy, KnapsackAlgo::Dp, KnapsackAlgo::BranchAndBound};
+        auto row = [&](int i, double best) {
+            return CompareRow{name(algos[i]), {results[i].value, best > 0 ? 100 * results[i].value / best : 0.0, results[i].upperBound, double(results[i].nodes),
+                                               double(results[i].states), results[i].provenOptimal ? 1.0 : 0.0, ms[i]}, results[i].note};
+        };
+        double bestSoFar = 0;
         for (int i = 0; i < 3; ++i) {
+            report(stage, std::string("Crop selection: ") + name(algos[i]));
             const auto since = Clock::now();
             results[i] = solveSelection(problem, algos[i], options);
             ms[i] = milliseconds(since);
+            bestSoFar = std::max(bestSoFar, results[i].value);
+            if (!progress) continue;
+            CompareStage partial = stage;   // "% of best" counts only the algorithms done so far
+            for (int j = 0; j <= i; ++j) partial.rows.push_back(row(j, bestSoFar));
+            report(partial, "");
         }
         const double best = std::max({results[0].value, results[1].value, results[2].value});
-        for (int i = 0; i < 3; ++i)
-            stage.rows.push_back({name(algos[i]), {results[i].value, best > 0 ? 100 * results[i].value / best : 0.0, results[i].upperBound, double(results[i].nodes),
-                                                   double(results[i].states), results[i].provenOptimal ? 1.0 : 0.0, ms[i]}, results[i].note});
+        for (int i = 0; i < 3; ++i) stage.rows.push_back(row(i, best));
         bnb = results[2];
         table.stages.push_back(stage);
     }
@@ -449,11 +471,13 @@ CompareTable compareAll(const Scenario& scenario, const PlanOptions& options) {
         CompareStage stage{"Packing", {"trays", "placed", "value", "shelves used", "utilisation %", "ms"}, {}};
         const PackAlgo algos[3] = {PackAlgo::FirstFitDecreasing, PackAlgo::BestFitDecreasing, PackAlgo::Genetic};
         for (int i = 0; i < 3; ++i) {
+            report(stage, std::string("Packing: ") + name(algos[i]));
             const auto since = Clock::now();
             PackResult r = runPacker(algos[i], trays, scenario, constraints, values, options.ga);
             const double ms = milliseconds(since);
             stage.rows.push_back({name(algos[i]), {double(trays.size()), double(r.state.placements.size()), r.placedValue, double(r.shelvesUsed),
                                                    r.totalShelfArea > 0 ? 100.0 * r.placedArea / r.totalShelfArea : 0.0, ms}, ""});
+            report(stage, "");
             if (i == 0) ffd = std::move(r);
         }
         table.stages.push_back(stage);
@@ -465,6 +489,7 @@ CompareTable compareAll(const Scenario& scenario, const PlanOptions& options) {
         CompareStage stage{"Scheduling", {"hard on time", "hard lots", "soft served", "soft lots", "idle slot-weeks", "revenue", "penalties", "net", "ms"}, {}};
         const SchedAlgo algos[3] = {SchedAlgo::Edf, SchedAlgo::EdfLookahead, SchedAlgo::Exact};
         for (SchedAlgo algo : algos) {
+            report(stage, std::string("Scheduling: ") + name(algo));
             const auto since = Clock::now();
             const std::vector<CropSchedule> schedules = scheduleAll(scenario, demand, finalCount, algo, options.lookaheadWeeks);
             const double ms = milliseconds(since);
@@ -474,6 +499,7 @@ CompareTable compareAll(const Scenario& scenario, const PlanOptions& options) {
             stage.rows.push_back({name(algo), {double(t.hardOnTime), double(t.hardTotal), double(t.softServed), double(t.softTotal), double(t.idleSlotWeeks),
                                                t.revenue, t.penalties, t.revenue - t.penalties, ms},
                                   fallbacks > 0 ? std::to_string(fallbacks) + " crop(s) showed the lookahead schedule instead" : ""});
+            report(stage, "");
         }
         table.stages.push_back(stage);
     }

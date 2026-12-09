@@ -423,6 +423,35 @@ TEST(pipeline_result_json) {
     CHECK_THROWS(savePlanResult(r, (std::filesystem::temp_directory_path() / "no_such_folder_for_farm" / "x.json").string()));
 }
 
+// compareAll's progress callback only reports: it announces every algorithm, sees every row arrive, and the table is the same
+// with or without it (times aside).
+TEST(pipeline_compare_all_progress) {
+    PlanOptions options;
+    options.dpMaxStates = 200000;
+    const CompareTable plain = compareAll(flatScenario(), options);
+    int announced = 0;
+    size_t lastRows = 0;
+    const CompareTable watched = compareAll(flatScenario(), options, [&](const CompareTable& soFar, const std::string& runningNow) {
+        if (!runningNow.empty()) ++announced;
+        lastRows = 0;
+        for (const CompareStage& stage : soFar.stages) lastRows += stage.rows.size();
+    });
+    CHECK(announced == 13);   // the start, then 3 colourings, 3 selections, 3 packers and 3 schedulers
+    size_t rows = 0;
+    for (const CompareStage& stage : watched.stages) rows += stage.rows.size();
+    CHECK(rows == 16 && lastRows == rows);
+    CHECK(watched.stages.size() == plain.stages.size());
+    for (size_t s = 0; s < watched.stages.size() && s < plain.stages.size(); ++s) {
+        const CompareStage &a = watched.stages[s], &b = plain.stages[s];
+        CHECK(a.rows.size() == b.rows.size());
+        for (size_t r = 0; r < a.rows.size() && r < b.rows.size(); ++r) {
+            CHECK(a.rows[r].name == b.rows[r].name && a.rows[r].note == b.rows[r].note);
+            for (size_t c = 0; c < a.columns.size(); ++c)
+                if (a.columns[c] != "ms") CHECK(a.rows[r].values[c] == b.rows[r].values[c]);
+        }
+    }
+}
+
 // compareAll on the flat farm: one table per stage, the numbers of plan G6.
 TEST(pipeline_compare_all_flat_farm) {
     PlanOptions options;
