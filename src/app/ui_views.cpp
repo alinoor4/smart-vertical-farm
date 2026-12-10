@@ -242,11 +242,12 @@ void drawSchedule(AppState& s) {
                    "you plant in (the plan's horizon). Hover a bar for its dates and worth.");
 
     const float room = ImGui::GetContentRegionAvail().y;
-    const float childH = figure ? room : std::max(220.0f * s.scale, room * 0.5f);
-    if (figure) slotH = std::clamp((childH - axisH - float(headers) * headerH - 24.0f * s.scale) / float(std::max(slotRows, 1)), 5.0f, slotH);
+    if (figure) slotH = std::clamp((room - axisH - float(headers) * headerH - 24.0f * s.scale) / float(std::max(slotRows, 1)), 5.0f, slotH);
     const float totalH = axisH + float(headers) * headerH + float(slotRows) * slotH;
+    // In the app every tray row shows (the tab scrolls, not the calendar); a figure fits the picture.
+    const float childH = figure ? room : totalH + 2 * ImGui::GetStyle().WindowPadding.y;
 
-    ImGui::BeginChild("timeline", ImVec2(0, childH), ImGuiChildFlags_Borders);
+    ImGui::BeginChild("timeline", ImVec2(0, childH), ImGuiChildFlags_Borders, figure ? 0 : ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
     ImDrawList* dl = ImGui::GetWindowDrawList();
     const ImU32 textColour = ImGui::GetColorU32(ImGuiCol_Text), dimColour = ImGui::GetColorU32(ImGuiCol_TextDisabled);
     const float labelW = 64.0f * s.scale;
@@ -360,7 +361,7 @@ void drawSchedule(AppState& s) {
             percent[k].push_back(100.0 * r.weeklyUse[size_t(t)][size_t(k)] / budget[k]);
             top = std::max(top, percent[k].back() * 1.08);
         }
-    if (ImPlot::BeginPlot("##resources", ImVec2(-1, std::max(ImGui::GetContentRegionAvail().y, 200.0f * s.scale)))) {
+    if (ImPlot::BeginPlot("##resources", ImVec2(-1, chartHeight(s, std::max(ImGui::GetContentRegionAvail().y, 200.0f * s.scale))))) {
         ImPlot::SetupAxes("week", "% of the weekly limit", ImPlotAxisFlags_AutoFit);
         ImPlot::SetupAxisLimits(ImAxis_Y1, 0, top, ImPlotCond_Always);
         ImPlot::SetupLegend(ImPlotLocation_SouthEast);

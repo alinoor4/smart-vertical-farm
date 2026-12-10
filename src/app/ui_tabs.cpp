@@ -149,7 +149,7 @@ void drawOverview(AppState& s) {
     }
     const char* const series[2] = {"relaxed selection", "final plan"};
     const float room = ImGui::GetContentRegionAvail().y;
-    if (ImPlot::BeginPlot("Trays per crop", ImVec2(-1, std::max(room, 260.0f * s.scale)))) {
+    if (ImPlot::BeginPlot("Trays per crop", ImVec2(-1, chartHeight(s, std::max(room, 260.0f * s.scale))))) {
         ImPlot::SetupAxes("trays", nullptr, ImPlotAxisFlags_AutoFit, ImPlotAxisFlags_Invert);   // inverted, so that the first crop is at the top
         ImPlot::SetupAxisTicks(ImAxis_Y1, ticks.data(), crops, names.data());
         ImPlot::SetupLegend(ImPlotLocation_North, ImPlotLegendFlags_Outside | ImPlotLegendFlags_Horizontal);
@@ -279,7 +279,7 @@ void drawForecast(AppState& s) {
     if (s.showSidebar) sectionTitle("Details: every method on the past weeks");
 
     const float tableRoom = 215.0f * s.scale;
-    if (ImPlot::BeginPlot("Weekly spot demand", ImVec2(-1, std::max(ImGui::GetContentRegionAvail().y - tableRoom, 220.0f * s.scale)))) {
+    if (ImPlot::BeginPlot("Weekly spot demand", ImVec2(-1, chartHeight(s, std::max(ImGui::GetContentRegionAvail().y - tableRoom, 220.0f * s.scale))))) {
         ImPlot::SetupAxes("weeks from now (0 is the last week of the history)", "kg per week", ImPlotAxisFlags_AutoFit, ImPlotAxisFlags_AutoFit);
         ImPlot::SetupLegend(ImPlotLocation_East, ImPlotLegendFlags_Outside);
         ImPlot::PlotLine("order history", historyX.data(), historyY.data(), shown, {ImPlotProp_LineWeight, 1.5f});
@@ -362,7 +362,7 @@ void drawScaling(AppState& s, bool figure) {
     dimWrapped(description);
 
     const float width = (ImGui::GetContentRegionAvail().x - ImGui::GetStyle().ItemSpacing.x) / 2;
-    const float height = figure ? std::max(ImGui::GetContentRegionAvail().y, 300.0f * s.scale) : 320.0f * s.scale;
+    const float height = chartHeight(s, figure ? std::max(ImGui::GetContentRegionAvail().y, 300.0f * s.scale) : 320.0f * s.scale);
     const std::string xName = view.xIsN ? info.nName : info.paramName;
     const std::string qualityAxis = info.qualityName.substr(0, info.qualityName.find(" ("));   // the long explanations stay out of the axis
 
@@ -684,7 +684,7 @@ void drawCompare(AppState& s) {
         std::vector<double> generation(best.size(), 0.0);
         for (size_t g = 0; g < generation.size(); ++g) generation[g] = double(g);
         ImGui::Text("%d generations, from %s to %s PKR/week.", s.result.pack.generationsRun, thousands(best.front(), 1).c_str(), thousands(best.back(), 1).c_str());
-        if (ImPlot::BeginPlot("##convergence", ImVec2(-1, chartOnly ? std::max(ImGui::GetContentRegionAvail().y, 260.0f * s.scale) : 280.0f * s.scale))) {
+        if (ImPlot::BeginPlot("##convergence", ImVec2(-1, chartHeight(s, chartOnly ? std::max(ImGui::GetContentRegionAvail().y, 260.0f * s.scale) : 280.0f * s.scale)))) {
             ImPlot::SetupAxes("generation", "value of the best layout, PKR per week", ImPlotAxisFlags_AutoFit, ImPlotAxisFlags_AutoFit);
             ImPlot::SetupLegend(ImPlotLocation_SouthEast);
             ImPlot::PlotLine("best layout", generation.data(), best.data(), int(best.size()), {ImPlotProp_LineWeight, 2.5f});

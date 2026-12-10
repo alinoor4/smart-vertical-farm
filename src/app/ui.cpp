@@ -825,10 +825,7 @@ static void drawVerdictPopup(AppState& s) {
         s.showVerdict = false;
     }
     ImGui::SetNextWindowSize(ImVec2(620 * s.scale, 0));
-    ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, ImGui::GetStyle().PopupRounding);   // a modal takes WindowRounding, which the main window keeps square
-    const bool open = ImGui::BeginPopupModal("This plan does not work", nullptr, ImGuiWindowFlags_AlwaysAutoResize);
-    ImGui::PopStyleVar();
-    if (!open) return;
+    if (!ImGui::BeginPopupModal("This plan does not work", nullptr, ImGuiWindowFlags_AlwaysAutoResize)) return;
     verdictText(s, 6);
     ImGui::Spacing();
     if (ImGui::Button("Change farm data")) {
@@ -910,8 +907,10 @@ void drawApp(AppState& s) {
     if (figure) ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(8 * s.scale, 8 * s.scale));
     ImGui::SetNextWindowPos(ImVec2(0, 0));
     ImGui::SetNextWindowSize(ImGui::GetIO().DisplaySize);
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 0.0f);   // the window fills the screen; only popups are rounded
     ImGui::Begin("Smart Vertical Farm", nullptr,
                  ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoBringToFrontOnFocus);
+    ImGui::PopStyleVar();
     if (s.requestTab >= 0) s.tab = s.requestTab;
     s.requestTab = -1;
     if (s.showSidebar) {

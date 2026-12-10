@@ -207,6 +207,7 @@ void popBold();
 bool beginCard(const char* id, float width = 0, const char* title = nullptr, const char* subtitle = nullptr);   // always call endCard
 void sectionTitle(const char* text);             // a section heading (SeparatorText) with the same gap above it as a card
 void endCard();
+float chartHeight(const AppState& s, float figureHeight);   // a chart's full height in the app (the tab scrolls); figureHeight in a figure
 // A tile: a muted label, a big value, a line of detail, and an optional chip (delta > 0 better, < 0 worse, 0 none).
 void statTile(const char* id, float width, const char* label, const std::string& value, const std::string& detail, int delta = 0,
               const std::string& deltaText = "");

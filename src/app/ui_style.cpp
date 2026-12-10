@@ -72,6 +72,7 @@ void applyTheme(bool light, float scale) {
     style.ChildRounding = 14;
     style.FrameRounding = 9;
     style.PopupRounding = 12;
+    style.WindowRounding = 12;   // every popup and modal; drawApp keeps the full-screen window square
     style.GrabRounding = 9;
     style.TabRounding = 16;
     style.ScrollbarRounding = 9;
@@ -348,4 +349,9 @@ bool toggle(const char* label, bool* value) {
     dl->AddCircleFilled(ImVec2(knob, at.y + h / 2), h / 2 - 3, IM_COL32_WHITE);
     dl->AddText(ImVec2(at.x + w + 8, at.y), t.text, label);
     return pressed;
+}
+
+float chartHeight(const AppState& s, float figureHeight) {
+    if (!s.showSidebar) return figureHeight;   // the report's figures keep their sizes
+    return std::max(figureHeight, 0.55f * ImGui::GetMainViewport()->Size.y);
 }
