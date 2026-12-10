@@ -4,6 +4,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstdio>
+#include <iterator>
 #include <stdexcept>
 #include <string>
 
@@ -504,4 +505,135 @@ CompareTable compareAll(const Scenario& scenario, const PlanOptions& options, co
         table.stages.push_back(stage);
     }
     return table;
+}
+
+// ---- checkFarm ----------------------------------------------------------------------------------------------------
+
+double trayWeekCost(const Crop& c, const Resources& cost) {
+    return c.trayCost / c.cycleWeeks + c.laborPerWeek * cost.labor + c.waterPerWeek * cost.water + c.nutrientPerWeek * cost.nutrient +
+           c.energyPerWeek * cost.energy;
+}
+
+namespace {
+
+// 1234567.8 as "1,234,568"; small values keep decimals ("0.25").
+std::string amount(double v) {
+    char buffer[64];
+    const double a = std::fabs(v);
+    if (a < 10) {
+        std::snprintf(buffer, sizeof buffer, "%.2f", v);
+        return buffer;
+    }
+    std::snprintf(buffer, sizeof buffer, "%.0f", a);
+    std::string digits = buffer, out;
+    for (size_t i = 0; i < digits.size(); ++i) {
+        if (i > 0 && (digits.size() - i) % 3 == 0) out += ',';
+        out += digits[i];
+    }
+    return (v < 0 ? "-" : "") + out;
+}
+
+// One field and the value beyond which it is far outside what a farm uses (about a hundred times the sample farm).
+struct Limit { const char* what; const char* unit; double value, high; };
+
+void tooHigh(std::vector<std::string>& warnings, const std::string& who, const Limit& l) {
+    if (std::isfinite(l.value) && l.value <= l.high) return;
+    warnings.push_back(who + l.what + " is very high (" + amount(l.value) + " " + l.unit + "; a farm uses up to about " + amount(l.high) + "). Check it.");
+}
+
+}  // namespace
+
+FarmCheck checkFarm(const Scenario& s, const PlanResult& r) {
+    FarmCheck check;
+    std::vector<std::string>& w = check.warnings;
+    const Resources& u = s.unitCost;
+
+    // Values far beyond a real farm: usually a typing slip, and they make every other number meaningless.
+    for (const Limit& l : {Limit{"the cost of an hour of work", "PKR", u.labor, 10000}, Limit{"the cost of a litre of water", "PKR", u.water, 50},
+                           Limit{"the cost of a litre of plant food", "PKR", u.nutrient, 20000}, Limit{"the cost of a kWh of electricity", "PKR", u.energy, 1000},
+                           Limit{"the weekly work limit", "hours", s.budget.labor, 5000}, Limit{"the weekly water limit", "L", s.budget.water, 1e6},
+                           Limit{"the weekly plant food limit", "L", s.budget.nutrient, 1e5}, Limit{"the weekly electricity limit", "kWh", s.budget.energy, 1e6},
+                           Limit{"the gap to the lamp", "cm", double(s.lightGapCm), 200}, Limit{"the height ratio limit", "times", s.heightRatioLimit, 50}})
+        tooHigh(w, "The farm: ", l);
+    const size_t history = s.orderHistory.empty() ? 0 : s.orderHistory[0].size();
+    if (size_t(s.seasonLength) * 2 > history)
+        w.push_back("The farm: the season length (" + std::to_string(s.seasonLength) + " weeks) is more than half the sales history (" + std::to_string(history) +
+                    " weeks), so the forecast cannot learn the yearly pattern.");
+
+    for (const Crop& c : s.crops) {
+        const std::string who = c.name + ": ";
+        double sales = 0;
+        if (size_t(c.id) < s.orderHistory.size() && !s.orderHistory[size_t(c.id)].empty()) {
+            for (double v : s.orderHistory[size_t(c.id)]) sales += v;
+            sales /= double(s.orderHistory[size_t(c.id)].size());
+        }
+        for (const Limit& l : {Limit{"the tray width", "cm", double(c.trayW), 200}, Limit{"the tray depth", "cm", double(c.trayD), 200},
+                               Limit{"the plant height", "cm", double(c.height), 250}, Limit{"the weeks to grow", "weeks", double(c.cycleWeeks), 52},
+                               Limit{"the harvest window", "weeks", double(c.harvestWindowWeeks), 26}, Limit{"the work per tray", "hours a week", c.laborPerWeek, 10},
+                               Limit{"the water per tray", "L a week", c.waterPerWeek, 500}, Limit{"the plant food per tray", "L a week", c.nutrientPerWeek, 10},
+                               Limit{"the electricity per tray", "kWh a week", c.energyPerWeek, 200}, Limit{"the harvest per tray", "kg", c.yieldKg, 100},
+                               Limit{"the price", "PKR a kg", c.pricePerKg, 100000}, Limit{"the tray cost", "PKR", c.trayCost, 20000},
+                               Limit{"the seeds per tray", "seeds", double(c.seedsPerTray), 100000}, Limit{"the usual sales", "kg a week", sales, 5000},
+                               Limit{"the highest humidity", "%", c.humidityMax, 100}})
+            tooHigh(w, who, l);
+
+        // Money: what a tray costs to run against the most it can sell for.
+        const double income = c.yieldKg * c.pricePerKg / c.cycleWeeks, cost = trayWeekCost(c, u);
+        if (cost >= income) {
+            const std::pair<const char*, double> parts[5] = {{"work", c.laborPerWeek * u.labor}, {"water", c.waterPerWeek * u.water},
+                                                             {"plant food", c.nutrientPerWeek * u.nutrient}, {"electricity", c.energyPerWeek * u.energy},
+                                                             {"the tray itself", c.trayCost / c.cycleWeeks}};
+            const auto biggest = *std::max_element(std::begin(parts), std::end(parts), [](const auto& a, const auto& b) { return a.second < b.second; });
+            w.push_back(who + "every tray loses money. It costs " + amount(cost) + " PKR a week to grow (most of it " + biggest.first + ": " +
+                        amount(biggest.second) + " PKR) but sells for at most " + amount(income) + " PKR a week.");
+        }
+
+        // Limits: a single tray that needs more than the whole week allows.
+        const std::pair<const char*, std::pair<double, double>> needs[4] = {{"hours of work", {c.laborPerWeek, s.budget.labor}}, {"L of water", {c.waterPerWeek, s.budget.water}},
+                                                                            {"L of plant food", {c.nutrientPerWeek, s.budget.nutrient}}, {"kWh of electricity", {c.energyPerWeek, s.budget.energy}}};
+        for (int i = 0; i < 4; ++i) {
+            const auto& [unit, pair] = needs[i];
+            if (r.options.activeResource[size_t(i)] && pair.first > pair.second)
+                w.push_back(who + "one tray needs " + amount(pair.first) + " " + unit + " a week, more than the whole weekly limit (" + amount(pair.second) + "), so it cannot be grown.");
+        }
+
+        // Space: no shelf can hold it, and why.
+        if (size_t(c.id) < r.constraints.maxTraysByArea.size() && r.constraints.maxTraysByArea[size_t(c.id)] == 0) {
+            unsigned failed = 0;
+            for (unsigned char why : r.constraints.whyNot[size_t(c.id)]) failed |= why;
+            std::string because;
+            auto add = [&](const char* text) { because += (because.empty() ? "" : ", ") + std::string(text); };
+            if (failed & Clearance) add("too tall for the headroom");
+            if (failed & Footprint) add("the tray is bigger than the shelves");
+            if (failed & LightMismatch) add("the light is wrong");
+            if (failed & HumidityMismatch) add("the humidity is wrong");
+            w.push_back(who + "no shelf can hold it (" + because + ").");
+        }
+    }
+
+    for (const Shelf& sh : s.shelves)
+        for (const Limit& l : {Limit{"the width", "cm", double(sh.width), 1000}, Limit{"the depth", "cm", double(sh.depth), 1000},
+                               Limit{"the headroom", "cm", double(sh.clearance), 500}, Limit{"the humidity", "%", sh.humidity, 100}})
+            tooHigh(w, "Shelf " + sh.name + ": ", l);
+
+    for (const Contract& k : s.contracts) {
+        const std::string who = "Contract with " + k.customer + ": ";
+        tooHigh(w, who, {"the kilos every week", "kg", k.kgPerWeek, 1000});
+        tooHigh(w, who, {"the penalty", "PKR a kg", k.penaltyPerKg, 100000});
+        if (k.cropId >= 0 && size_t(k.cropId) < r.finalCount.size() && r.finalCount[size_t(k.cropId)] == 0 && k.kgPerWeek > 0)
+            w.push_back(who + s.crops[size_t(k.cropId)].name + " is not grown, so every promised kilo is missed and costs " + amount(k.penaltyPerKg) + " PKR.");
+    }
+
+    // The verdict.
+    const PlanMetrics& m = r.metrics;
+    const double earned = m.expectedWeeklyProfit * s.horizonWeeks;
+    if (r.layout.placements.empty())
+        check.reasons.push_back("Nothing can be grown: no crop both pays and fits the shelves and the weekly limits.");
+    else if (m.expectedWeeklyProfit <= 0)
+        check.reasons.push_back("The best plan loses " + amount(-m.expectedWeeklyProfit) + " PKR every week after running costs.");
+    else if (earned - m.penalties <= 0)
+        check.reasons.push_back("Missed contract deliveries cost " + amount(m.penalties) + " PKR, more than the " + amount(earned) + " PKR the farm earns over the " +
+                                std::to_string(s.horizonWeeks) + " weeks.");
+    check.workable = check.reasons.empty();
+    return check;
 }

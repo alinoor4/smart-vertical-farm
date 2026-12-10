@@ -1,6 +1,7 @@
 // The pipeline (plan section 12) and the comparison tables of section 13. The flat scenario is checked end to end against plan
 // Appendix A, G6; the default scenario under every combination of the options; the warnings one by one.
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <filesystem>
@@ -678,4 +679,71 @@ TEST(pipeline_compare_all_details) {
     const CompareStage& forecast = shortTable.stages[0];
     CHECK(forecast.rows.size() == 4 && forecast.rows[3].name == "Holt-Winters");
     CHECK(forecast.rows[0].values[0] == 12 && forecast.rows[3].values[0] == 0 && forecast.rows[3].values[1] == 0);   // 100 weeks are not two seasons
+}
+
+// Every setting pushed far past what a farm uses, one at a time: the planner must still finish, and checkFarm must flag it, as a
+// warning or as a plan that does not pay. The running costs must make the plan not workable.
+TEST(check_farm_flags_every_extreme_setting) {
+    struct Extreme { const char* what; void (*apply)(Scenario&); bool mustNotPay; };
+    static const Extreme extremes[] = {
+        {"work cost", [](Scenario& s) { s.unitCost.labor = 1e6; }, true},
+        {"water cost", [](Scenario& s) { s.unitCost.water = 1e6; }, true},
+        {"plant food cost", [](Scenario& s) { s.unitCost.nutrient = 1e6; }, true},
+        {"electricity cost", [](Scenario& s) { s.unitCost.energy = 1e6; }, true},
+        {"work limit", [](Scenario& s) { s.budget.labor = 1e9; }, false},
+        {"water limit", [](Scenario& s) { s.budget.water = 1e9; }, false},
+        {"plant food limit", [](Scenario& s) { s.budget.nutrient = 1e9; }, false},
+        {"electricity limit", [](Scenario& s) { s.budget.energy = 1e9; }, false},
+        {"lamp gap", [](Scenario& s) { s.lightGapCm = 1000000; }, true},
+        {"height ratio", [](Scenario& s) { s.heightRatioLimit = 1e6; }, false},
+        {"season length", [](Scenario& s) { s.seasonLength = 1000000; }, false},
+        {"tray width", [](Scenario& s) { s.crops[0].trayW = 1000000; }, false},
+        {"tray depth", [](Scenario& s) { s.crops[0].trayD = 1000000; }, false},
+        {"plant height", [](Scenario& s) { s.crops[0].height = 1000000; }, false},
+        {"weeks to grow", [](Scenario& s) { s.crops[0].cycleWeeks = 104; }, false},
+        {"harvest window", [](Scenario& s) { s.crops[0].harvestWindowWeeks = 1000000; }, false},
+        {"humidity", [](Scenario& s) { s.crops[0].humidityMax = 1e6; }, false},
+        {"work per tray", [](Scenario& s) { s.crops[0].laborPerWeek = 1e6; }, false},
+        {"water per tray", [](Scenario& s) { s.crops[0].waterPerWeek = 1e6; }, false},
+        {"plant food per tray", [](Scenario& s) { s.crops[0].nutrientPerWeek = 1e6; }, false},
+        {"electricity per tray", [](Scenario& s) { s.crops[0].energyPerWeek = 1e6; }, false},
+        {"harvest per tray", [](Scenario& s) { s.crops[0].yieldKg = 1e6; }, false},
+        {"price", [](Scenario& s) { s.crops[0].pricePerKg = 1e6; }, false},
+        {"tray cost", [](Scenario& s) { s.crops[0].trayCost = 1e6; }, false},
+        {"seeds per tray", [](Scenario& s) { s.crops[0].seedsPerTray = 1000000; }, false},
+        {"usual sales", [](Scenario& s) { setUsualSales(s, 0, 1e6); }, false},
+        {"shelf width", [](Scenario& s) { s.shelves[0].width = 1000000; }, false},
+        {"shelf depth", [](Scenario& s) { s.shelves[0].depth = 1000000; }, false},
+        {"shelf headroom", [](Scenario& s) { s.shelves[0].clearance = 1000000; }, false},
+        {"shelf humidity", [](Scenario& s) { s.shelves[0].humidity = 1e6; }, false},
+        {"contract kilos", [](Scenario& s) { s.contracts[0].kgPerWeek = 1e6; }, false},
+        {"contract penalty", [](Scenario& s) { s.contracts[0].penaltyPerKg = 1e6; }, false},
+    };
+
+    const Scenario base = defaultScenario();
+    const FarmCheck plain = checkFarm(base, runPipeline(base, PlanOptions()));
+    CHECK(plain.workable && plain.warnings.empty());   // the sample farm is reasonable
+    for (const std::string& warning : plain.warnings) std::printf("  sample farm warns: %s\n", warning.c_str());
+
+    for (const Extreme& e : extremes) {
+        Scenario s = base;
+        e.apply(s);
+        const std::vector<std::string> problems = validateScenario(s);
+        if (!problems.empty()) std::printf("  %s: not a valid farm: %s\n", e.what, problems[0].c_str());
+        CHECK(problems.empty());
+        const auto start = std::chrono::steady_clock::now();
+        FarmCheck c;
+        try {
+            c = checkFarm(s, runPipeline(s, PlanOptions()));
+        } catch (const std::exception& error) {   // the app shows this as a plan that cannot be made
+            c.workable = false;
+            c.reasons.push_back(std::string("the planner stopped: ") + error.what());
+        }
+        const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
+        const std::string first = !c.reasons.empty() ? c.reasons[0] : !c.warnings.empty() ? c.warnings[0] : "(nothing flagged)";
+        std::printf("  %-22s %8.1f ms  %-10s %s\n", e.what, ms, c.workable ? "pays" : "DOES NOT", first.c_str());
+        CHECK(!c.workable || !c.warnings.empty());
+        if (e.mustNotPay) CHECK(!c.workable);
+        CHECK(ms < 20000);
+    }
 }

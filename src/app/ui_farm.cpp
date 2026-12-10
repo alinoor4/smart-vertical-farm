@@ -170,16 +170,20 @@ void drawFarm(AppState& s) {
             footprint += static_cast<long long>(rack.widest) * rack.deepest;
             growing += rack.area;
         }
+        const float deepest = floorD;
         floorD += 2 * walk;
         const float avail = ImGui::GetContentRegionAvail().x;
         const float k = std::min(avail / floorW, 220.0f * s.scale / floorD);
         const ImVec2 o = ImGui::GetCursorScreenPos();
+        // The names of all racks on one line under the deepest rack; the floor grows if the walkway is too narrow to hold them.
+        const float labelY = o.y + (walk + deepest) * k + 4, floorH = std::max(floorD * k, labelY + 2 * line + 6 - o.y);
         ImDrawList* dl = ImGui::GetWindowDrawList();
-        dl->AddRectFilled(o, ImVec2(o.x + floorW * k, o.y + floorD * k), t.raised, 8);
-        dl->AddRect(o, ImVec2(o.x + floorW * k, o.y + floorD * k), t.border, 8);
+        dl->AddRectFilled(o, ImVec2(o.x + floorW * k, o.y + floorH), t.raised, 8);
+        dl->AddRect(o, ImVec2(o.x + floorW * k, o.y + floorH), t.border, 8);
         float x = o.x + walk * k;
         for (const auto& [id, rack] : racks) {
-            const ImVec2 a(x, o.y + walk * k), b(x + float(rack.widest) * k, o.y + (walk + float(rack.deepest)) * k);
+            // front edges on one line, so the crop strips and the names line up; a shallower rack has more walkway behind it
+            const ImVec2 a(x, o.y + (walk + deepest - float(rack.deepest)) * k), b(x + float(rack.widest) * k, o.y + (walk + deepest) * k);
             const bool on = id == s.farmRack;
             dl->AddRectFilled(a, b, t.card, 4);
             // a strip of the crops on the rack, in proportion to their trays
@@ -194,8 +198,8 @@ void drawFarm(AppState& s) {
             // the name and size in the walkway below the rack
             const std::string name = format("Rack %d", id + 1), sub = format("%d trays", rack.trays);
             const float room = float(rack.widest) * k + walk * k - 6;
-            dl->AddText(ImVec2(a.x, b.y + 4), on ? t.accent : t.text, name.c_str());
-            if (ImGui::CalcTextSize(sub.c_str()).x < room) dl->AddText(ImVec2(a.x, b.y + 4 + line), t.text2, sub.c_str());
+            dl->AddText(ImVec2(a.x, labelY), on ? t.accent : t.text, name.c_str());
+            if (ImGui::CalcTextSize(sub.c_str()).x < room) dl->AddText(ImVec2(a.x, labelY + line), t.text2, sub.c_str());
             ImGui::SetCursorScreenPos(a);
             ImGui::PushID(id);
             if (ImGui::InvisibleButton("rack", ImVec2(std::max(b.x - a.x, 1.0f), std::max(b.y - a.y, 1.0f)))) s.farmRack = id;
@@ -204,7 +208,7 @@ void drawFarm(AppState& s) {
             ImGui::PopID();
             x = b.x + walk * k;
         }
-        ImGui::SetCursorScreenPos(ImVec2(o.x, o.y + floorD * k + 8));
+        ImGui::SetCursorScreenPos(ImVec2(o.x, o.y + floorH + 8));
         ImGui::TextDisabled("Drawn to scale with 1 m walkways, for illustration.");
         const float tileW = (ImGui::GetContentRegionAvail().x - style.ItemSpacing.x * 2) / 3;
         statTile("floorm2", tileW, "Floor", format("%.0f m\xC2\xB2", floorW * floorD / 10000.0), "with the walkways");

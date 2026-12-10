@@ -67,6 +67,7 @@ std::vector<std::string> validateScenario(const Scenario& s) {
     expect(s.horizonWeeks >= 1 && s.horizonWeeks <= 52, "horizonWeeks must be in 1..52");
     expect(s.seasonLength >= 2, "seasonLength must be at least 2");
     expect(std::isfinite(s.heightRatioLimit) && s.heightRatioLimit > 1, "heightRatioLimit must be greater than 1");
+    expect(s.lightGapCm >= 0, "lightGapCm must not be negative");
     resources("budget", s.budget);
     resources("unitCost", s.unitCost);
 
@@ -105,6 +106,8 @@ std::vector<std::string> validateScenario(const Scenario& s) {
         positive("width", sh.width);
         positive("depth", sh.depth);
         positive("clearance", sh.clearance);
+        expect(sh.rack >= 0 && sh.rack <= 99, "rack must be in 0..99");   // the app keeps one entry per rack number up to the largest
+        expect(sh.level >= 0, "level must not be negative");
         expect(lightOk(sh.light), "light must be 0, 1 or 2");
     }
 

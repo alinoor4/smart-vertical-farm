@@ -152,7 +152,7 @@ void drawLayout(AppState& s) {
     if (!s.details) return;
 
     // What did not fit.
-    ImGui::SeparatorText("Trays that did not fit");
+    sectionTitle("Trays that did not fit");
     ImGui::Text("The packer placed %zu of the %d selected trays; the refill then added %d.", r.pack.state.placements.size(), selected, r.refilled);
     bool any = false;
     for (const Crop& c : sc.crops) any = any || r.selected[size_t(c.id)] > r.finalCount[size_t(c.id)];
@@ -180,7 +180,7 @@ void drawLayout(AppState& s) {
     }
 
     // The three packers on this selection.
-    ImGui::SeparatorText("Compare the ways of placing trays (packers)");
+    sectionTitle("Compare the ways of placing trays (packers)");
     ImGui::BeginDisabled(s.packing || s.running);
     if (ImGui::Button(s.packing ? "Comparing..." : "Compare them")) startPackers(s);
     ImGui::EndDisabled();
@@ -324,7 +324,7 @@ void drawSchedule(AppState& s) {
             (lot.hard ? contractDue : spotWanted)[size_t(lot.dueWeek)] += 1;
             (lot.hard ? contractDone : spotServed)[size_t(lot.dueWeek)] += done ? 1 : 0;
         }
-    ImGui::SeparatorText("Deliveries by week");
+    sectionTitle("Deliveries by week");
     if (lastWeek >= firstWeek && ImGui::BeginTable("weekly", 2 + lastWeek - firstWeek, ImGuiTableFlags_Borders | ImGuiTableFlags_RowBg | ImGuiTableFlags_SizingStretchSame)) {
         ImGui::TableSetupColumn("Delivery week", ImGuiTableColumnFlags_WidthFixed, 150.0f * s.scale);
         for (int w = firstWeek; w <= lastWeek; ++w) ImGui::TableSetupColumn(format("%d", w).c_str());
@@ -349,7 +349,7 @@ void drawSchedule(AppState& s) {
     }
 
     // The weekly use of each resource against its budget.
-    ImGui::SeparatorText("Weekly use of each limit");
+    sectionTitle("Weekly use of each limit");
     const double budget[4] = {sc.budget.labor, sc.budget.water, sc.budget.nutrient, sc.budget.energy};
     const char* const names[4] = {"work hours", "water", "plant food", "electricity"};
     std::vector<double> weekAxis(size_t(horizon), 0.0), percent[4];
@@ -473,7 +473,7 @@ void drawConstraints(AppState& s) {
     // Beside it: the legend and the numbers.
     ImGui::SameLine();
     ImGui::BeginGroup();
-    ImGui::SeparatorText(simple ? "Lines: why two crops can't share a shelf" : "Edges: why two crops may not share a shelf");
+    sectionTitle(simple ? "Lines: why two crops can't share a shelf" : "Edges: why two crops may not share a shelf");
     const ConflictReason reasons[3] = {ConflictReason::Explicit, ConflictReason::Height, ConflictReason::NoCommonShelf};
     for (ConflictReason why : reasons) {
         const ImVec2 here = ImGui::GetCursorScreenPos();
@@ -487,10 +487,10 @@ void drawConstraints(AppState& s) {
     if (simple && !s.details) {
         ImGui::EndGroup();
     } else {
-    ImGui::SeparatorText("Pruning");
+    sectionTitle("Pruning");
     ImGui::Text("%lld of %lld crop-shelf pairs can be used (%.0f%% pruned).", m.pairsCompatible, m.pairsTotal,
                 m.pairsTotal > 0 ? 100.0 * double(m.pairsTotal - m.pairsCompatible) / double(m.pairsTotal) : 0.0);
-    ImGui::SeparatorText("Colour groups needed");
+    sectionTitle("Colour groups needed");
     ImGui::Text("Welsh-Powell %d, DSATUR %d, exact %d (%s, %lld search nodes).", r.colours.welshPowell, r.colours.dsatur, r.colours.exact,
                 r.colours.exactProven ? "proven" : "the search was cut off", r.colours.exactNodes);
     ImGui::TextDisabled("Crops of one colour class may share shelves; each shelf holds one class.");
@@ -498,7 +498,7 @@ void drawConstraints(AppState& s) {
     }
 
     // Which crop may stand on which shelf.
-    ImGui::SeparatorText(simple ? "Which crop can go on which shelf (hover a cross for why not)" : "Crops and shelves");
+    sectionTitle(simple ? "Which crop can go on which shelf (hover a cross for why not)" : "Crops and shelves");
     const int shelves = int(sc.shelves.size());
     if (!ImGui::BeginTable("compat", 2 + shelves, ImGuiTableFlags_Borders | ImGuiTableFlags_RowBg | ImGuiTableFlags_SizingFixedFit)) return;
     ImGui::TableSetupColumn("Crop", ImGuiTableColumnFlags_WidthFixed, 150.0f * s.scale);

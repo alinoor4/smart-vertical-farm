@@ -96,6 +96,20 @@ struct PlanResult {
     double totalSeconds = 0;
 };
 
+// Whether a plan is worth doing, in plain words (the app's verdict). workable is false when the plan grows nothing, loses money
+// every week after running costs, or its contract penalties eat all it earns over the plan; reasons say which. warnings list
+// settings that look wrong whatever the verdict: a crop that loses money on every tray, a tray that needs more than a whole weekly
+// limit, a crop no shelf can hold, a contract for a crop that is not grown, and any value far beyond what a farm uses.
+struct FarmCheck {
+    bool workable = true;
+    std::vector<std::string> reasons, warnings;
+};
+FarmCheck checkFarm(const Scenario& scenario, const PlanResult& result);
+
+// Running cost of one tray for one growing week, PKR (plan 9.3): the tray cost spread over its cycle plus the weekly work, water,
+// nutrient and energy at their unit costs.
+double trayWeekCost(const Crop& crop, const Resources& unitCost);
+
 // Runs plan 12.2 on a scenario. Throws std::invalid_argument, listing the first problems, when validateScenario reports
 // any, and std::invalid_argument for options a stage refuses (such as a genetic algorithm population below 3). Time is the
 // sum of the stages; the knapsack and the genetic packer dominate.

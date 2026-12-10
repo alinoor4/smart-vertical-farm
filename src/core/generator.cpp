@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <string>
 
 #include "rng.h"
 
@@ -156,4 +157,104 @@ Scenario generateScenario(const GeneratorParams& p) {
         s.orderHistory.push_back(series);
     }
     return s;
+}
+
+namespace {
+
+// name, then "name 2", "name 3", ... until no item of items has it.
+template <class T> std::string freshName(const std::vector<T>& items, const std::string& name) {
+    auto taken = [&](const std::string& n) { return std::any_of(items.begin(), items.end(), [&](const T& x) { return x.name == n; }); };
+    std::string candidate = name;
+    for (int i = 2; taken(candidate); ++i) candidate = name + " " + std::to_string(i);
+    return candidate;
+}
+
+}  // namespace
+
+void removeCrop(Scenario& s, int crop) {
+    if (crop < 0 || crop >= int(s.crops.size())) return;
+    s.crops.erase(s.crops.begin() + crop);
+    if (crop < int(s.orderHistory.size())) s.orderHistory.erase(s.orderHistory.begin() + crop);
+    for (size_t i = 0; i < s.crops.size(); ++i) s.crops[i].id = int(i);
+    auto renumber = [crop](int& id) { if (id > crop) --id; };
+    s.contracts.erase(std::remove_if(s.contracts.begin(), s.contracts.end(), [crop](const Contract& k) { return k.cropId == crop; }), s.contracts.end());
+    for (Contract& k : s.contracts) renumber(k.cropId);
+    s.conflicts.erase(std::remove_if(s.conflicts.begin(), s.conflicts.end(), [crop](const ConflictPair& p) { return p.a == crop || p.b == crop; }), s.conflicts.end());
+    for (ConflictPair& p : s.conflicts) { renumber(p.a); renumber(p.b); }
+}
+
+void copyCrop(Scenario& s, int from) {
+    if (from < 0 || from >= int(s.crops.size())) return;
+    Crop c = s.crops[size_t(from)];
+    c.id = int(s.crops.size());
+    c.name = freshName(s.crops, c.name);
+    s.crops.push_back(c);
+    s.orderHistory.push_back(size_t(from) < s.orderHistory.size() ? s.orderHistory[size_t(from)] : std::vector<double>{0.0});
+}
+
+void removeShelf(Scenario& s, int shelf) {
+    if (shelf < 0 || shelf >= int(s.shelves.size())) return;
+    s.shelves.erase(s.shelves.begin() + shelf);
+    for (size_t i = 0; i < s.shelves.size(); ++i) s.shelves[i].id = int(i);
+}
+
+void copyShelf(Scenario& s, int from) {
+    if (from < 0 || from >= int(s.shelves.size())) return;
+    Shelf sh = s.shelves[size_t(from)];
+    sh.id = int(s.shelves.size());
+    sh.name = freshName(s.shelves, sh.name);
+    s.shelves.push_back(sh);
+}
+
+void addCrop(Scenario& s) {
+    GeneratorParams p;
+    p.crops = 1;
+    p.flat = true;
+    p.historyWeeks = s.orderHistory.empty() || s.orderHistory[0].empty() ? 156 : int(s.orderHistory[0].size());
+    const Scenario sample = generateScenario(p);
+    Crop c = sample.crops[0];
+    c.id = int(s.crops.size());
+    c.name = freshName(s.crops, "New crop");
+    s.crops.push_back(c);
+    s.orderHistory.push_back(sample.orderHistory[0]);
+}
+
+void addShelf(Scenario& s) {
+    Shelf sh;
+    sh.width = 120; sh.depth = 60; sh.clearance = 45;
+    if (!s.shelves.empty()) {
+        sh = s.shelves.back();
+        int top = -1;
+        for (const Shelf& other : s.shelves)
+            if (other.rack == sh.rack) top = std::max(top, other.level);
+        sh.level = top + 1;
+    }
+    sh.id = int(s.shelves.size());
+    sh.name = freshName(s.shelves, "R" + std::to_string(sh.rack + 1) + "-L" + std::to_string(sh.level + 1));
+    s.shelves.push_back(sh);
+}
+
+Scenario newFarm() {
+    Scenario s = generateScenario(GeneratorParams());
+    s.name = "My farm";
+    s.crops.clear(); s.shelves.clear(); s.contracts.clear(); s.conflicts.clear(); s.orderHistory.clear();
+    addCrop(s);
+    addShelf(s);
+    return s;
+}
+
+double usualSales(const Scenario& s, int crop) {
+    if (crop < 0 || crop >= int(s.orderHistory.size()) || s.orderHistory[size_t(crop)].empty()) return 0;
+    const std::vector<double>& h = s.orderHistory[size_t(crop)];
+    double sum = 0;
+    for (double v : h) sum += v;
+    return sum / double(h.size());
+}
+
+void setUsualSales(Scenario& s, int crop, double kg) {
+    if (crop < 0 || crop >= int(s.orderHistory.size())) return;
+    std::vector<double>& h = s.orderHistory[size_t(crop)];
+    if (h.empty()) h.assign(156, 0.0);
+    const double mean = usualSales(s, crop);
+    for (double& v : h) v = mean > 0 ? v * kg / mean : kg;
 }

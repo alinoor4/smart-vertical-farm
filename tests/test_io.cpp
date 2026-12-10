@@ -1,5 +1,6 @@
 // Tests for model, rng, generator and json_io (plan section 16.2).
 #include <algorithm>
+#include <cmath>
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
@@ -258,6 +259,10 @@ static const Broken brokenCases[] = {
     {"horizonWeeks must",     [](Scenario& s) { s.horizonWeeks = 53; }},
     {"seasonLength must",     [](Scenario& s) { s.seasonLength = 1; }},
     {"heightRatioLimit must", [](Scenario& s) { s.heightRatioLimit = 1.0; }},
+    {"lightGapCm must",       [](Scenario& s) { s.lightGapCm = -1; }},
+    {"shelf 0 (R1-L1): rack must be in 0..99", [](Scenario& s) { s.shelves[0].rack = -1; }},
+    {"rack must be in 0..99", [](Scenario& s) { s.shelves[0].rack = 100; }},
+    {"level must not be negative", [](Scenario& s) { s.shelves[0].level = -1; }},
     {"contract 0 (Restaurant group (sample)): cropId names a missing crop", [](Scenario& s) { s.contracts[0].cropId = 99; }},
     {"cropId names a missing crop", [](Scenario& s) { s.contracts[0].cropId = -1; }},
     {"startWeek must",        [](Scenario& s) { s.contracts[0].startWeek = 10; s.contracts[0].endWeek = 5; }},
@@ -281,4 +286,54 @@ TEST(validate_rejects_every_rule) {
         if (!found) std::printf("validateScenario did not report: %s\n", broken.expect);
         CHECK(found);
     }
+}
+
+TEST(row_edits_keep_the_scenario_valid) {
+    Scenario s = generateScenario(GeneratorParams());
+    const Scenario original = s;
+    const int crop = s.contracts[0].cropId;
+    const std::string last = s.crops.back().name;
+    removeCrop(s, crop);
+    CHECK(validateScenario(s).empty());
+    CHECK(s.crops.size() == original.crops.size() - 1 && s.orderHistory.size() == s.crops.size());
+    CHECK(s.crops.back().name == last && s.crops.back().id == int(s.crops.size()) - 1);
+    for (size_t i = 0; i < s.contracts.size(); ++i)   // every contract left still names the same crop as before
+        CHECK(std::any_of(original.contracts.begin(), original.contracts.end(), [&](const Contract& k) {
+            return k.customer == s.contracts[i].customer && original.crops[size_t(k.cropId)].name == s.crops[size_t(s.contracts[i].cropId)].name; }));
+
+    copyCrop(s, 0);
+    copyCrop(s, 0);
+    CHECK(validateScenario(s).empty());
+    CHECK(s.crops.back().name == s.crops[0].name + " 3" && s.orderHistory.back() == s.orderHistory[0]);
+
+    copyShelf(s, 0);
+    removeShelf(s, 1);
+    CHECK(validateScenario(s).empty());
+    CHECK(s.shelves.size() == original.shelves.size() && s.shelves.back().name == s.shelves[0].name + " 2");
+
+    removeCrop(s, 99);   // out of range: nothing happens
+    removeShelf(s, -1);
+    CHECK(validateScenario(s).empty());
+}
+
+TEST(a_farm_can_be_built_by_hand) {
+    Scenario s = newFarm();
+    CHECK(validateScenario(s).empty());
+    CHECK(s.crops.size() == 1 && s.shelves.size() == 1 && s.contracts.empty() && s.conflicts.empty());
+    addCrop(s);
+    addShelf(s);
+    addShelf(s);
+    CHECK(validateScenario(s).empty());
+    CHECK(s.crops[1].name == "New crop 2" && s.shelves[2].name == "R1-L3" && s.shelves[2].level == 2);
+
+    Scenario farm = generateScenario(GeneratorParams());
+    const std::vector<double> before = farm.orderHistory[0];
+    const double mean = usualSales(farm, 0);
+    setUsualSales(farm, 0, 2 * mean);
+    CHECK(std::fabs(usualSales(farm, 0) - 2 * mean) < 1e-9 * mean);
+    CHECK(std::fabs(farm.orderHistory[0][7] - 2 * before[7]) < 1e-9 * before[7]);   // the pattern is kept
+    setUsualSales(farm, 0, 0);
+    setUsualSales(farm, 0, 4);   // from all zeros: steady
+    CHECK(std::all_of(farm.orderHistory[0].begin(), farm.orderHistory[0].end(), [](double v) { return v == 4; }));
+    CHECK(validateScenario(farm).empty());
 }

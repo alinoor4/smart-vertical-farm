@@ -33,7 +33,7 @@ std::vector<Lot> buildLots(const Crop& crop, int horizon, const std::vector<doub
         const double softCount = std::floor(cum / crop.yieldKg + 0.5) - std::floor(cumPrev / crop.yieldKg + 0.5);
         cumPrev = cum;
         if (!(double(lots.size()) + hardCount + softCount <= kMaxLots))   // written so that NaN also fails
-            throw std::runtime_error("crop " + crop.name + " would need more than 20000 delivery lots; check kgPerWeek and the order history");
+            throw std::runtime_error(crop.name + " would need more than 20,000 trays harvested in the plan. Its usual sales or contract kilos are far too high for one farm");
 
         for (int i = 0; i < int(hardCount); ++i) {
             Lot lot;

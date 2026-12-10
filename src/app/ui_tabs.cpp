@@ -3,8 +3,11 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdio>
+#include <string>
 
 #include "implot.h"
+#include "json_io.h"
 
 namespace {
 
@@ -89,7 +92,7 @@ void drawOverview(AppState& s) {
     }
     endCard();
     if (!s.details) return;
-    ImGui::Spacing();
+    sectionTitle("Every crop in the plan");
 
     // The selection table: what the plan holds of each crop.
     const char* const headers[] = {"Crop", "Selected", "Trays", "Area m2", "kg/week", "Demand kg/week", "Value PKR/week", "Labour h", "Water L", "Nutrient L", "Energy kWh"};
@@ -273,7 +276,7 @@ void drawForecast(AppState& s) {
 
     if (s.showSidebar) drawForecastSimple(s, historyY, contractLevel);
     if (s.showSidebar && !s.details) return;
-    if (s.showSidebar) ImGui::SeparatorText("Details: every method on the past weeks");
+    if (s.showSidebar) sectionTitle("Details: every method on the past weeks");
 
     const float tableRoom = 215.0f * s.scale;
     if (ImPlot::BeginPlot("Weekly spot demand", ImVec2(-1, std::max(ImGui::GetContentRegionAvail().y - tableRoom, 220.0f * s.scale)))) {
@@ -421,12 +424,6 @@ void drawScaling(AppState& s, bool figure) {
 
 // ---- Optimize ----
 
-std::string timeText(double ms) {
-    if (ms < 1) return "under 1 ms";
-    if (ms < 1000) return format("%.0f ms", ms);
-    return format("%.1f s", ms / 1000);
-}
-
 // What a row of compareAll means for a farmer, and how full its meter is (-1: no meter).
 std::pair<std::string, float> describeRow(const CompareStage& stage, const CompareRow& row) {
     const std::vector<double>& v = row.values;
@@ -479,7 +476,7 @@ void methodRows(AppState& s, const CompareTable& table, bool live) {
             ImGui::TextDisabled("%s", row.name.c_str());
             ImGui::TableNextColumn();
             const double ms = rowMs(stage, row);
-            ImGui::TextDisabled("%s", ms < 0 ? "" : timeText(ms).c_str());
+            ImGui::TextDisabled("%s", ms < 0 ? "" : msText(ms).c_str());
             ImGui::TableNextColumn();
             const auto [text, fraction] = describeRow(stage, row);
             ImGui::TextUnformatted(text.c_str());
@@ -517,7 +514,7 @@ void drawOptimize(AppState& s) {
     ImGui::EndDisabled();
     ImGui::SameLine();
     ImGui::AlignTextToFramePadding();
-    ImGui::TextDisabled("Usually 5 to 15 seconds: the Full table method is slow on purpose, it checks every combination.");
+    ImGui::TextDisabled("Usually 5,000 to 15,000 ms: the Full table method is slow on purpose, it checks every combination.");
 
     if (s.optimizing && s.optimizeProgress) {
         int phase;
@@ -538,7 +535,7 @@ void drawOptimize(AppState& s) {
 
         ImGui::Spacing();
         pushBold(ImGui::GetStyle().FontSizeBase * 1.3f);
-        ImGui::Text("Optimizing your farm... %.1f s", elapsed);
+        ImGui::Text("Optimizing your farm... %s", msText(1000 * elapsed).c_str());
         popBold();
         const char* const steps[7] = {"Your plan now", "Sales forecast", "Farm rules check", "Choosing crops", "Placing trays", "Planting calendar", "Plan with the best methods"};
         const int current = phase == 0 ? 0 : phase == 2 ? 6 : 1 + std::max(0, int(table.stages.size()) - 1);
@@ -551,7 +548,7 @@ void drawOptimize(AppState& s) {
         if (!runningNow.empty()) {
             const size_t colon = runningNow.find(": ");
             const std::string stage = runningNow.substr(0, colon), method = colon == std::string::npos ? "" : runningNow.substr(colon + 2);
-            now = format("Now: %s, %s (%s) for %.1f s", friendlyStage(stage), friendlyMethod(method, stage), method.c_str(), runningFor);
+            now = format("Now: %s, %s (%s) for %s", friendlyStage(stage), friendlyMethod(method, stage), method.c_str(), msText(1000 * runningFor).c_str());
         }
         ImGui::TextDisabled("%s", now.c_str());
         ImGui::Spacing();
@@ -587,8 +584,8 @@ void drawOptimize(AppState& s) {
         ImGui::SameLine();
         beforeAfter("ba7", w, "Sales after penalties", b.net, a.net, true, thousands(a.net, 0) + " PKR", thousands(b.net, 0) + " PKR", " PKR");
         ImGui::SameLine();
-        beforeAfter("ba8", w, "Planning time", o.before.totalSeconds, o.after.totalSeconds, false, format("%.2f s", o.after.totalSeconds),
-                    format("%.2f s", o.before.totalSeconds), " s");
+        beforeAfter("ba8", w, "Planning time", 1000 * o.before.totalSeconds, 1000 * o.after.totalSeconds, false, msText(1000 * o.after.totalSeconds),
+                    msText(1000 * o.before.totalSeconds), " ms");
 
         // The winners
         ImGui::Spacing();
@@ -636,7 +633,7 @@ void drawCompare(AppState& s) {
         drawOptimize(s);
         if (!s.details) return;
         ImGui::Spacing();
-        ImGui::SeparatorText("Details: every algorithm's own numbers");
+        sectionTitle("Details: every algorithm's own numbers");
     }
     if (!chartOnly && !scalingOnly) {
         if (s.showSidebar) {
@@ -648,7 +645,7 @@ void drawCompare(AppState& s) {
         }
         if (!s.hasCompare) ImGui::TextDisabled("Press Run comparison.");
         for (const CompareStage& stage : s.compare.stages) {
-            ImGui::SeparatorText(stage.name.c_str());
+            sectionTitle(stage.name.c_str());
             if (!ImGui::BeginTable(stage.name.c_str(), int(stage.columns.size()) + 2, ImGuiTableFlags_Borders | ImGuiTableFlags_RowBg | ImGuiTableFlags_SizingStretchProp)) continue;
             ImGui::TableSetupColumn("Algorithm", ImGuiTableColumnFlags_WidthFixed, 220.0f * s.scale);
             for (const std::string& column : stage.columns) ImGui::TableSetupColumn(column.c_str());
@@ -671,13 +668,13 @@ void drawCompare(AppState& s) {
     if (!s.showSidebar && !s.convergenceOnly && !s.scalingOnly) return;   // fig_compare: the tables alone
 
     if (!chartOnly) {
-        if (!scalingOnly) ImGui::SeparatorText("Scaling: how the time and the quality of each algorithm grow with the size");
+        if (!scalingOnly) sectionTitle("Scaling: how the time and the quality of each algorithm grow with the size");
         drawScaling(s, scalingOnly);
     }
     if (scalingOnly) return;
 
     // How the genetic packer improved, from the last run.
-    ImGui::SeparatorText("Genetic algorithm: best layout by generation");
+    sectionTitle("Genetic algorithm: best layout by generation");
     if (!s.hasResult) {
         ImGui::TextDisabled("Make a plan first.");
     } else if (s.result.pack.convergence.empty()) {
@@ -698,75 +695,454 @@ void drawCompare(AppState& s) {
 
 // ---- Data -------------------------------------------------------------------------------------------------------------
 
+// The Farm data tab edits the live scenario: one section at a time, a short list on the left and the selected item's form on the
+// right. A typed value counts when the person leaves the field; a choice counts at once. A change that makes the farm invalid is
+// undone and the reason shown, so the planner only ever sees a farm that passed validateScenario.
 namespace {
 
-struct Cell {
-    std::string text;
-    double number = 0;
-    bool numeric = false;
-};
-using DataRow = std::vector<Cell>;
+Scenario lastGood;        // the scenario before the edit in progress
+int editingFrame = -10;   // the last frame in which a field of this tab was being typed in
+bool pending = false;     // a typed edit has not been checked yet (the person left the tab while typing)
 
-Cell textCell(const std::string& value) { return Cell{value, 0, false}; }
-Cell numberCell(double value, int decimals = 0) { return Cell{format("%.*f", decimals, value), value, true}; }
-
-// A table the person can sort by clicking a header. The rows are rebuilt every frame, so they are sorted every frame too.
-void dataTable(const char* id, const std::vector<const char*>& headers, std::vector<DataRow> rows, const std::vector<float>& widths = {}) {
-    if (!ImGui::BeginTable(id, int(headers.size()), ImGuiTableFlags_Borders | ImGuiTableFlags_RowBg | ImGuiTableFlags_Sortable)) return;
-    for (size_t c = 0; c < headers.size(); ++c) ImGui::TableSetupColumn(headers[c], ImGuiTableColumnFlags_WidthStretch, c < widths.size() ? widths[c] : 1.0f);
-    ImGui::TableHeadersRow();
-    if (const ImGuiTableSortSpecs* specs = ImGui::TableGetSortSpecs(); specs && specs->SpecsCount > 0) {
-        const int column = specs->Specs[0].ColumnIndex;
-        const bool ascending = specs->Specs[0].SortDirection == ImGuiSortDirection_Ascending;
-        std::stable_sort(rows.begin(), rows.end(), [&](const DataRow& a, const DataRow& b) {
-            const Cell &x = a[size_t(column)], &y = b[size_t(column)];
-            const bool less = x.numeric ? x.number < y.number : x.text < y.text;
-            const bool more = x.numeric ? y.number < x.number : y.text < x.text;
-            return ascending ? less : more;
-        });
+void commit(AppState& s) {
+    pending = false;
+    const std::vector<std::string> problems = validateScenario(s.scenario);
+    if (problems.empty()) {
+        lastGood = s.scenario;
+        s.dirty = true;
+        if (s.statusIsError) setStatus(s, "", false);   // the last refusal no longer applies
+        return;
     }
-    for (const DataRow& row : rows) {
-        ImGui::TableNextRow();
-        for (const Cell& cell : row) {
-            ImGui::TableNextColumn();
-            if (cell.numeric) rightText(cell.text);
-            else ImGui::TextUnformatted(cell.text.c_str());
-        }
-    }
-    ImGui::EndTable();
+    s.scenario = lastGood;
+    setStatus(s, "Not changed: " + problems[0], true);
 }
 
-const char* lightText(Light light) { return light == Light::Low ? "L" : light == Light::Medium ? "M" : "H"; }   // as in plan 6.1
+// After a field the person types in.
+void typed(AppState& s) {
+    if (ImGui::IsItemActive()) editingFrame = ImGui::GetFrameCount();
+    if (ImGui::IsItemEdited()) pending = true;
+    if (ImGui::IsItemDeactivatedAfterEdit()) commit(s);
+}
+
+// ---- a form: label, field, label, field per row; every label and field explains itself on hover ----
+
+bool beginForm(const char* id, float scale) {
+    if (!ImGui::BeginTable(id, 4, ImGuiTableFlags_SizingFixedFit)) return false;
+    for (int i = 0; i < 2; ++i) {
+        ImGui::TableSetupColumn("label", ImGuiTableColumnFlags_WidthFixed, 190.0f * scale);
+        ImGui::TableSetupColumn("field", ImGuiTableColumnFlags_WidthFixed, 170.0f * scale);
+    }
+    return true;
+}
+
+// The label of the next field, in the next free cell pair; leaves the cursor in the field's cell.
+void label(const char* text, const char* tip) {
+    ImGui::TableNextColumn();
+    ImGui::AlignTextToFramePadding();
+    ImGui::TextDisabled("%s", text);
+    ImGui::SetItemTooltip("%s", tip);
+    ImGui::TableNextColumn();
+    ImGui::SetNextItemWidth(-FLT_MIN);
+}
+
+void intField(AppState& s, const char* text, const char* tip, int* value) {
+    label(text, tip);
+    ImGui::PushID(text);
+    ImGui::InputInt("##f", value, 0, 0);
+    ImGui::SetItemTooltip("%s", tip);
+    typed(s);
+    ImGui::PopID();
+}
+
+void doubleField(AppState& s, const char* text, const char* tip, double* value, const char* fmt = "%.2f") {
+    label(text, tip);
+    ImGui::PushID(text);
+    ImGui::InputDouble("##f", value, 0.0, 0.0, fmt);
+    ImGui::SetItemTooltip("%s", tip);
+    typed(s);
+    ImGui::PopID();
+}
+
+void textField(AppState& s, const char* text, const char* tip, std::string* value) {
+    label(text, tip);
+    ImGui::PushID(text);
+    char buffer[128];
+    std::snprintf(buffer, sizeof buffer, "%s", value->c_str());
+    if (ImGui::InputText("##f", buffer, sizeof buffer)) *value = buffer;
+    ImGui::SetItemTooltip("%s", tip);
+    typed(s);
+    ImGui::PopID();
+}
+
+void boolField(AppState& s, const char* text, const char* tip, bool* value) {
+    label(text, tip);
+    ImGui::PushID(text);
+    if (ImGui::Checkbox("##f", value)) commit(s);
+    ImGui::SetItemTooltip("%s", tip);
+    ImGui::PopID();
+}
+
+void lightField(AppState& s, const char* text, const char* tip, Light* value) {
+    static const char* const names[3] = {"Low", "Medium", "High"};
+    label(text, tip);
+    ImGui::PushID(text);
+    int index = std::clamp(int(*value), 0, 2);
+    if (ImGui::Combo("##f", &index, names, 3)) {
+        *value = Light(index);
+        commit(s);
+    }
+    ImGui::SetItemTooltip("%s", tip);
+    ImGui::PopID();
+}
+
+void cropField(AppState& s, const char* text, const char* tip, int* cropId) {
+    label(text, tip);
+    ImGui::PushID(text);
+    const std::vector<Crop>& crops = s.scenario.crops;
+    const bool known = *cropId >= 0 && *cropId < int(crops.size());
+    if (ImGui::BeginCombo("##f", known ? crops[size_t(*cropId)].name.c_str() : "?")) {
+        for (int c = 0; c < int(crops.size()); ++c)
+            if (ImGui::Selectable(crops[size_t(c)].name.c_str(), c == *cropId)) {
+                *cropId = c;
+                commit(s);
+                break;   // commit may have replaced the scenario
+            }
+        ImGui::EndCombo();
+    }
+    ImGui::SetItemTooltip("%s", tip);
+    ImGui::PopID();
+}
+
+// The crop's usual sales: a typed value is held until the person leaves the field, because scaling the history at every keystroke
+// would flatten it on the way through "0".
+void salesField(AppState& s, int crop) {
+    static int heldCrop = -1;
+    static double held = 0;
+    const char* tip = "How many kilos the market usually buys in a week, on average over the sales history. Changing it scales the "
+                      "whole history, so the forecast keeps the crop's ups and downs.";
+    label("Usual sales a week (kg)", tip);
+    double kg = heldCrop == crop ? held : usualSales(s.scenario, crop);
+    ImGui::InputDouble("##sales", &kg, 0.0, 0.0, "%.2f");
+    ImGui::SetItemTooltip("%s", tip);
+    if (ImGui::IsItemActive()) heldCrop = crop, held = kg;
+    if (ImGui::IsItemDeactivated()) {
+        heldCrop = -1;
+        if (ImGui::IsItemDeactivatedAfterEdit()) {
+            setUsualSales(s.scenario, crop, kg);
+            commit(s);
+        }
+    }
+}
+
+void group(const char* title) { sectionTitle(title); }
+
+// ---- a list: a header with explanations, one selectable row per item ----
+
+struct Column { const char* name; const char* tip; float width; };
+
+bool beginList(const char* id, const std::vector<Column>& columns, float scale) {
+    if (!ImGui::BeginTable(id, int(columns.size()), ImGuiTableFlags_SizingFixedFit | ImGuiTableFlags_RowBg | ImGuiTableFlags_PadOuterX)) return false;
+    for (const Column& c : columns) ImGui::TableSetupColumn(c.name, ImGuiTableColumnFlags_WidthFixed, c.width * scale);
+    ImGui::TableNextRow(ImGuiTableRowFlags_Headers);
+    for (int i = 0; i < int(columns.size()); ++i) {
+        ImGui::TableSetColumnIndex(i);
+        ImGui::TableHeader(columns[size_t(i)].name);
+        ImGui::SetItemTooltip("%s", columns[size_t(i)].tip);
+    }
+    return true;
+}
+
+// Starts row i of a list; the whole row selects it.
+void listRow(int i, int* selected) {
+    ImGui::TableNextRow();
+    ImGui::TableNextColumn();
+    ImGui::PushID(i);
+    if (ImGui::Selectable("##row", i == *selected, ImGuiSelectableFlags_SpanAllColumns | ImGuiSelectableFlags_AllowOverlap)) *selected = i;
+    ImGui::PopID();
+    ImGui::SameLine();
+}
+
+void rightCell(const std::string& text) {
+    ImGui::TableNextColumn();
+    ImGui::TextDisabled("%s", text.c_str());
+}
+
+enum Action { None, Add, Copy, Remove };
+
+// The list card and the form card side by side. list draws the rows; form draws the fields of the selected item. Returns the button
+// pressed, for the caller to apply after both cards are drawn.
+template <class List, class Form>
+Action listAndForm(AppState& s, const char* noun, int count, int* selected, const char* addLabel, List list, Form form) {
+    Action action = None;
+    *selected = std::clamp(*selected, 0, std::max(0, count - 1));
+    beginCard("list", 440.0f * s.scale);
+    if (ImGui::Button(addLabel)) action = Add;
+    ImGui::Spacing();
+    list();
+    endCard();
+    ImGui::SameLine();
+    beginCard("form", 0);
+    if (count == 0) {
+        ImGui::TextDisabled("No %s yet. Press \"%s\".", noun, addLabel);
+    } else {
+        if (ImGui::Button("Copy")) action = Copy;
+        ImGui::SetItemTooltip("Add a copy of this %s at the end of the list.", noun);
+        ImGui::SameLine();
+        if (ImGui::Button("Remove")) action = Remove;
+        form();
+    }
+    endCard();
+    return action;
+}
+
+// ---- the sections ----
+
+void cropsSection(AppState& s) {
+    Scenario& sc = s.scenario;
+    int& sel = s.dataRow[0];
+    const Action action = listAndForm(s, "crop", int(sc.crops.size()), &sel, "+ Add a crop",
+        [&] {
+            if (!beginList("crops", {{"Crop", "The crop's name; click a row to edit it.", 150},
+                                     {"Weeks", "Weeks from planting to harvest.", 60},
+                                     {"PKR/kg", "The price a kilo sells for.", 70},
+                                     {"kg/wk", "Usual sales: how many kilos the market buys in a week.", 70}}, s.scale))
+                return;
+            for (int i = 0; i < int(sc.crops.size()); ++i) {
+                const Crop& c = sc.crops[size_t(i)];
+                listRow(i, &sel);
+                cropLabel(c.id, c.name, false);
+                rightCell(format("%d", c.cycleWeeks));
+                rightCell(thousands(c.pricePerKg, 0));
+                rightCell(format("%.1f", usualSales(sc, i)));
+            }
+            ImGui::EndTable();
+        },
+        [&] {
+            Crop& c = sc.crops[size_t(sel)];
+            ImGui::SameLine();
+            ImGui::TextDisabled("Removing a crop also removes its contracts and rules.");
+            if (!beginForm("cropform", s.scale)) return;
+            textField(s, "Name", "The crop's name. Every crop needs its own name.", &c.name);
+            textField(s, "Kind", "A group for the crop, such as leafy, herb, microgreen or fruiting. For information only.", &c.category);
+            ImGui::EndTable();
+
+            group("Tray and size");
+            if (!beginForm("size", s.scale)) return;
+            intField(s, "Tray width (cm)", "The width of one tray of this crop.", &c.trayW);
+            intField(s, "Tray depth (cm)", "The depth of one tray, front to back.", &c.trayD);
+            intField(s, "Plant height (cm)", "How tall the grown plants stand, tray included. The shelf needs this much headroom plus the gap to the lamp.", &c.height);
+            boolField(s, "Tray may be turned", "Whether the tray may be turned 90 degrees to fit a shelf better.", &c.canRotate);
+            intField(s, "Seeds per tray", "Seeds or seedlings sown in one tray. Shown on My farm; the plan does not use it.", &c.seedsPerTray);
+            ImGui::EndTable();
+
+            group("Growing");
+            if (!beginForm("grow", s.scale)) return;
+            intField(s, "Weeks to grow", "Weeks from planting to harvest (1 to 104).", &c.cycleWeeks);
+            intField(s, "Harvest window (weeks)", "A harvest may happen up to this many weeks before it is delivered; 0 means it must be picked in the week it is sold.", &c.harvestWindowWeeks);
+            lightField(s, "Light at least", "The weakest light the crop accepts. It only goes on shelves with at least this much light.", &c.lightMin);
+            lightField(s, "Light at most", "The strongest light the crop accepts.", &c.lightMax);
+            doubleField(s, "Humidity from (%)", "The lowest air humidity the crop accepts. The shelf's humidity must lie in the crop's range.", &c.humidityMin, "%.0f");
+            doubleField(s, "Humidity to (%)", "The highest air humidity the crop accepts.", &c.humidityMax, "%.0f");
+            ImGui::EndTable();
+
+            group("Each week, for one tray");
+            if (!beginForm("week", s.scale)) return;
+            doubleField(s, "Work (hours)", "Hours of work one tray needs each week. Counts against the weekly work limit.", &c.laborPerWeek);
+            doubleField(s, "Water (L)", "Litres of water one tray uses each week.", &c.waterPerWeek, "%.1f");
+            doubleField(s, "Plant food (L)", "Litres of nutrient solution one tray uses each week.", &c.nutrientPerWeek, "%.3f");
+            doubleField(s, "Electricity (kWh)", "Electricity one tray's lamps and pumps use each week.", &c.energyPerWeek, "%.1f");
+            ImGui::EndTable();
+
+            group("Harvest and selling");
+            if (!beginForm("sell", s.scale)) return;
+            doubleField(s, "Harvest per tray (kg)", "Kilos one tray gives at each harvest.", &c.yieldKg);
+            doubleField(s, "Price (PKR per kg)", "What a kilo sells for.", &c.pricePerKg, "%.0f");
+            doubleField(s, "Tray cost (PKR)", "Seeds and growing medium for one tray, paid at every planting.", &c.trayCost, "%.0f");
+            doubleField(s, "Leftover share (0 to 1)", "The part of the price a kilo still fetches when the market wants no more (0.2 = 20%).", &c.salvageFraction);
+            salesField(s, sel);
+            ImGui::EndTable();
+        });
+    if (action == Add) { addCrop(sc); sel = int(sc.crops.size()) - 1; commit(s); }
+    if (action == Copy) { copyCrop(sc, sel); sel = int(sc.crops.size()) - 1; commit(s); }
+    if (action == Remove) { removeCrop(sc, sel); commit(s); }
+}
+
+void shelvesSection(AppState& s) {
+    Scenario& sc = s.scenario;
+    int& sel = s.dataRow[1];
+    const Action action = listAndForm(s, "shelf", int(sc.shelves.size()), &sel, "+ Add a shelf",
+        [&] {
+            if (!beginList("shelves", {{"Shelf", "The shelf's name; click a row to edit it.", 150},
+                                       {"Rack", "The rack the shelf belongs to.", 50},
+                                       {"Level", "Its level in the rack; 0 is the bottom.", 50},
+                                       {"Size cm", "Width x depth.", 90}}, s.scale))
+                return;
+            for (int i = 0; i < int(sc.shelves.size()); ++i) {
+                const Shelf& sh = sc.shelves[size_t(i)];
+                listRow(i, &sel);
+                ImGui::TextUnformatted(sh.name.c_str());
+                rightCell(format("%d", sh.rack + 1));
+                rightCell(format("%d", sh.level));
+                rightCell(format("%d x %d", sh.width, sh.depth));
+            }
+            ImGui::EndTable();
+        },
+        [&] {
+            Shelf& sh = sc.shelves[size_t(sel)];
+            if (!beginForm("shelfform", s.scale)) return;
+            textField(s, "Name", "The shelf's name, such as R1-L2 (rack 1, level 2). Every shelf needs its own name.", &sh.name);
+            int rack = sh.rack + 1;   // shown from 1, as everywhere else in the app
+            intField(s, "Rack (1 to 100)", "The rack the shelf stands in. Shelves with the same rack number are drawn as one rack.", &rack);
+            sh.rack = rack - 1;
+            intField(s, "Level", "The shelf's level in its rack: 0 is the bottom shelf.", &sh.level);
+            ImGui::EndTable();
+            group("Space");
+            if (!beginForm("space", s.scale)) return;
+            intField(s, "Width (cm)", "The shelf's usable width.", &sh.width);
+            intField(s, "Depth (cm)", "The shelf's usable depth, front to back.", &sh.depth);
+            intField(s, "Headroom (cm)", "Free height above the shelf, up to the lamp. A crop fits when its height plus the lamp gap is no more than this.", &sh.clearance);
+            ImGui::EndTable();
+            group("Conditions");
+            if (!beginForm("cond", s.scale)) return;
+            lightField(s, "Light", "How strong the shelf's lamps are.", &sh.light);
+            doubleField(s, "Humidity (%)", "The air humidity at this shelf.", &sh.humidity, "%.0f");
+            ImGui::EndTable();
+        });
+    if (action == Add) { addShelf(sc); sel = int(sc.shelves.size()) - 1; commit(s); }
+    if (action == Copy) { copyShelf(sc, sel); sel = int(sc.shelves.size()) - 1; commit(s); }
+    if (action == Remove) { removeShelf(sc, sel); commit(s); }
+}
+
+void contractsSection(AppState& s) {
+    Scenario& sc = s.scenario;
+    int& sel = s.dataRow[2];
+    const Action action = listAndForm(s, "contract", int(sc.contracts.size()), &sel, "+ Add a contract",
+        [&] {
+            if (!beginList("contracts", {{"Customer", "Who the contract is with; click a row to edit it.", 170},
+                                         {"Crop", "The crop the customer buys.", 120},
+                                         {"kg/wk", "Kilos promised every week.", 60}}, s.scale))
+                return;
+            for (int i = 0; i < int(sc.contracts.size()); ++i) {
+                const Contract& k = sc.contracts[size_t(i)];
+                listRow(i, &sel);
+                ImGui::TextUnformatted(k.customer.c_str());
+                rightCell(k.cropId >= 0 && k.cropId < int(sc.crops.size()) ? sc.crops[size_t(k.cropId)].name : "?");
+                rightCell(format("%.1f", k.kgPerWeek));
+            }
+            ImGui::EndTable();
+        },
+        [&] {
+            Contract& k = sc.contracts[size_t(sel)];
+            if (!beginForm("contractform", s.scale)) return;
+            textField(s, "Customer", "Who the contract is with.", &k.customer);
+            cropField(s, "Crop", "The crop the customer buys.", &k.cropId);
+            doubleField(s, "Kilos every week", "How many kilos must be delivered every week of the contract.", &k.kgPerWeek);
+            doubleField(s, "Penalty (PKR per kg)", "What each kilo that is not delivered costs.", &k.penaltyPerKg, "%.0f");
+            intField(s, "From week", "The first week of deliveries (week 0 is the first week of the plan).", &k.startWeek);
+            intField(s, "To week", "The last week of deliveries, included. 9999 means the contract does not end.", &k.endWeek);
+            ImGui::EndTable();
+        });
+    auto nextId = [&] { int id = 0; for (const Contract& k : sc.contracts) id = std::max(id, k.id + 1); return id; };
+    if (action == Add) {
+        Contract k;
+        k.id = nextId();
+        k.customer = "New customer";
+        k.kgPerWeek = 1;
+        sc.contracts.push_back(k);
+        sel = int(sc.contracts.size()) - 1;
+        commit(s);
+    }
+    if (action == Copy) {
+        Contract k = sc.contracts[size_t(sel)];
+        k.id = nextId();
+        sc.contracts.push_back(k);
+        sel = int(sc.contracts.size()) - 1;
+        commit(s);
+    }
+    if (action == Remove) { sc.contracts.erase(sc.contracts.begin() + sel); commit(s); }
+}
+
+void rulesSection(AppState& s) {
+    Scenario& sc = s.scenario;
+    int& sel = s.dataRow[3];
+    const Action action = listAndForm(s, "rule", int(sc.conflicts.size()), &sel, "+ Add a rule",
+        [&] {
+            if (!beginList("rules", {{"Crop", "One crop of the pair; click a row to edit it.", 150},
+                                     {"may not share with", "The other crop: the two never go on the same shelf.", 160}}, s.scale))
+                return;
+            auto cropName = [&](int id) { return id >= 0 && id < int(sc.crops.size()) ? sc.crops[size_t(id)].name : std::string("?"); };
+            for (int i = 0; i < int(sc.conflicts.size()); ++i) {
+                const ConflictPair& p = sc.conflicts[size_t(i)];
+                listRow(i, &sel);
+                ImGui::TextUnformatted(cropName(p.a).c_str());
+                rightCell(cropName(p.b));
+            }
+            ImGui::EndTable();
+        },
+        [&] {
+            ConflictPair& p = sc.conflicts[size_t(sel)];
+            if (!beginForm("ruleform", s.scale)) return;
+            cropField(s, "Crop", "One crop of the pair.", &p.a);
+            cropField(s, "May not share a shelf with", "The other crop. Rules set here come on top of the ones the planner finds itself (light, humidity, very different heights).", &p.b);
+            textField(s, "Why", "The reason, for your notes.", &p.reason);
+            ImGui::EndTable();
+        });
+    if (action == Add && sc.crops.size() >= 2) { sc.conflicts.push_back({0, 1, "set by hand"}); sel = int(sc.conflicts.size()) - 1; commit(s); }
+    if (action == Add && sc.crops.size() < 2) setStatus(s, "A rule needs at least two crops.", true);
+    if (action == Copy) { sc.conflicts.push_back(sc.conflicts[size_t(sel)]); sel = int(sc.conflicts.size()) - 1; commit(s); }
+    if (action == Remove) { sc.conflicts.erase(sc.conflicts.begin() + sel); commit(s); }
+}
+
+void settingsSection(AppState& s) {
+    Scenario& sc = s.scenario;
+    beginCard("settings", 0);
+    ImGui::TextDisabled("The weekly limits and the weeks to plan are in the left panel.");
+    if (beginForm("farm", s.scale)) {
+        textField(s, "Farm name", "A name for this farm, shown in the left panel.", &sc.name);
+        ImGui::EndTable();
+    }
+    group("Running costs");
+    if (beginForm("costs", s.scale)) {
+        doubleField(s, "Work (PKR per hour)", "What an hour of work costs. Turns a tray's weekly work into rupees.", &sc.unitCost.labor);
+        doubleField(s, "Water (PKR per litre)", "What a litre of water costs.", &sc.unitCost.water);
+        doubleField(s, "Plant food (PKR per litre)", "What a litre of nutrient solution costs.", &sc.unitCost.nutrient);
+        doubleField(s, "Electricity (PKR per kWh)", "What a kWh of electricity costs.", &sc.unitCost.energy);
+        ImGui::EndTable();
+    }
+    group("Planning rules");
+    if (beginForm("rules", s.scale)) {
+        intField(s, "Gap to the lamp (cm)", "Free space a shelf needs between the top of the plants and the lamp.", &sc.lightGapCm);
+        doubleField(s, "Height ratio limit", "Two crops may not share a shelf when the taller is at least this many times the shorter (more than 1).", &sc.heightRatioLimit);
+        intField(s, "Season length (weeks)", "The length of the yearly sales pattern the forecast looks for; 52 is a year.", &sc.seasonLength);
+        ImGui::EndTable();
+    }
+    endCard();
+}
 
 }  // namespace
 
 void drawData(AppState& s) {
+    const int frame = ImGui::GetFrameCount();
+    const bool editing = editingFrame >= frame - 1;
+    if (pending && !editing) commit(s);   // the person left the tab while typing: check that edit now
+    if (!editing) lastGood = s.scenario;
     const Scenario& sc = s.scenario;
-    ImGui::SeparatorText(format("Crops (%zu)", sc.crops.size()).c_str());
-    std::vector<DataRow> crops;
-    for (const Crop& c : sc.crops)
-        crops.push_back({numberCell(c.id), textCell(c.name), textCell(c.category), textCell(format("%d x %d%s", c.trayW, c.trayD, c.canRotate ? "" : " fixed")), numberCell(c.height),
-                         numberCell(c.cycleWeeks), numberCell(c.harvestWindowWeeks), textCell(format("%s-%s", lightText(c.lightMin), lightText(c.lightMax))),
-                         textCell(format("%.0f-%.0f", c.humidityMin, c.humidityMax)), numberCell(c.laborPerWeek, 2), numberCell(c.waterPerWeek, 1),
-                         numberCell(c.nutrientPerWeek, 2), numberCell(c.energyPerWeek, 1), numberCell(c.yieldKg, 2), numberCell(c.pricePerKg), numberCell(c.trayCost),
-                         numberCell(c.salvageFraction, 2), numberCell(c.seedsPerTray)});
-    dimWrapped("Per tray: work, water, plant food and electricity are for one week; harvest is per planting. Leftover share: the part of the price "
-               "a kilo fetches when the market wants no more. Click a header to sort.");
-    dataTable("crops", {"Id", "Crop", "Kind", "Tray cm", "Height cm", "Weeks to grow", "Harvest wk", "Light", "Humidity %", "Work h", "Water L", "Plant food L",
-                        "Power kWh", "Harvest kg", "Price PKR/kg", "Tray cost", "Leftover", "Seeds/tray"}, crops,
-              {0.5f, 1.5f, 1.4f, 1.2f, 1.1f, 1.3f, 1.1f, 0.8f, 1.2f, 0.9f, 0.9f, 1.2f, 1.1f, 1.1f, 1.3f, 1.0f, 1.0f, 1.1f});
-
-    ImGui::SeparatorText(format("Shelves (%zu)", sc.shelves.size()).c_str());
-    std::vector<DataRow> shelves;
-    for (const Shelf& sh : sc.shelves)
-        shelves.push_back({numberCell(sh.id), textCell(sh.name), numberCell(sh.rack + 1), numberCell(sh.level), numberCell(sh.width), numberCell(sh.depth), numberCell(sh.clearance),
-                           textCell(lightText(sh.light)), numberCell(sh.humidity)});
-    dataTable("shelves", {"Id", "Shelf", "Rack", "Level", "Width cm", "Depth cm", "Headroom cm", "Light", "Humidity %"}, shelves);
-
-    ImGui::SeparatorText(format("Contracts (%zu)", sc.contracts.size()).c_str());
-    std::vector<DataRow> contracts;
-    for (const Contract& k : sc.contracts)
-        contracts.push_back({numberCell(k.id), textCell(k.customer), textCell(sc.crops[size_t(k.cropId)].name), numberCell(k.kgPerWeek, 2), numberCell(k.startWeek),
-                             numberCell(k.endWeek), numberCell(k.penaltyPerKg)});
-    dataTable("contracts", {"Id", "Customer", "Crop", "kg a week", "From week", "To week", "Penalty per missing kg"}, contracts);
+    const std::string names[5] = {format("Crops (%zu)", sc.crops.size()), format("Shelves (%zu)", sc.shelves.size()),
+                                  format("Contracts (%zu)", sc.contracts.size()), format("Crop rules (%zu)", sc.conflicts.size()), "Farm settings"};
+    const char* const labels[5] = {names[0].c_str(), names[1].c_str(), names[2].c_str(), names[3].c_str(), names[4].c_str()};
+    ImGui::BeginDisabled(s.optimizing);   // Optimize plans a copy and applies its result when done
+    const int clicked = pillNav(labels, 5, s.dataSection);
+    if (clicked >= 0) s.dataSection = clicked;
+    ImGui::SameLine();
+    ImGui::AlignTextToFramePadding();
+    ImGui::TextDisabled("Change a value and leave the field: the farm is planned again. Hover a name to see what it means.");
+    ImGui::Spacing();
+    switch (s.dataSection) {
+        case 0: cropsSection(s); break;
+        case 1: shelvesSection(s); break;
+        case 2: contractsSection(s); break;
+        case 3: rulesSection(s); break;
+        default: settingsSection(s); break;
+    }
+    ImGui::EndDisabled();
 }

@@ -51,6 +51,8 @@ std::string format(const char* fmt, ...) {
 }
 
 // 1234567.5 as "1,234,567.5".
+std::string msText(double ms) { return thousands(ms, ms < 10 ? 2 : ms < 100 ? 1 : 0) + " ms"; }
+
 std::string thousands(double value, int decimals) {
     std::string text = format("%.*f", decimals, std::fabs(value));
     const size_t end = text.find('.') == std::string::npos ? text.size() : text.find('.');
@@ -152,10 +154,6 @@ const char* friendlyStage(const std::string& stage) {
     if (stage == "Packing") return "Placing trays";
     if (stage == "Scheduling") return "Planting calendar";
     return stage.c_str();
-}
-
-double trayWeekCost(const Crop& c, const Resources& cost) {
-    return c.trayCost / c.cycleWeeks + c.laborPerWeek * cost.labor + c.waterPerWeek * cost.water + c.nutrientPerWeek * cost.nutrient + c.energyPerWeek * cost.energy;
 }
 
 // ---- state ------------------------------------------------------------------------------------------------------------
@@ -424,6 +422,22 @@ void startForecastProfits(AppState& s) {
 }
 
 // Puts the plan with the best methods in place of the current one.
+// Decides whether the new plan is worth showing. The popup opens when the plan stops paying, not again on every run after.
+static void judge(AppState& s) {
+    const bool wasWorkable = s.check.workable;
+    s.check = checkFarm(s.planned, s.result);
+    if (wasWorkable && !s.check.workable) s.showVerdict = true;
+}
+
+// The planner itself gave up (numbers so large it would run out of memory): the same verdict, with its reason.
+static void cannotPlan(AppState& s, const std::string& why) {
+    s.hasResult = false;
+    s.check = FarmCheck();
+    s.check.workable = false;
+    s.check.reasons.push_back("The planner could not finish: " + why + ".");
+    s.showVerdict = true;
+}
+
 static void applyOptimized(AppState& s) {
     s.options = s.optimized.best;
     s.result = s.optimized.after;
@@ -434,6 +448,7 @@ static void applyOptimized(AppState& s) {
     s.hasPackers = false;   // they were for the plan before
     s.hasProfits = false;
     s.dirty = false;
+    judge(s);
 }
 
 // A worker is done when its future is ready; get() hands over the value, or rethrows what the worker threw.
@@ -445,6 +460,7 @@ template <class T> static bool collect(std::future<T>& future, bool& flag, T& in
         return true;
     } catch (const std::exception& e) {
         setStatus(s, std::string(what) + " failed: " + e.what(), true);
+        if (std::string(what) == "The plan" || std::string(what) == "Optimize") cannotPlan(s, e.what());
         return false;
     }
 }
@@ -457,7 +473,8 @@ void updateState(AppState& s) {
             s.result = std::move(result);
             s.planned = std::move(s.pendingScenario);
             s.hasResult = true;
-            setStatus(s, format("Plan ready in %.2f s.", s.result.totalSeconds), false);
+            judge(s);
+            setStatus(s, s.check.workable ? "Plan ready in " + msText(1000 * s.result.totalSeconds) + "." : "This plan does not pay. See Farm data.", !s.check.workable);
         }
         ++s.runsFinished;
     }
@@ -470,7 +487,7 @@ void updateState(AppState& s) {
     if (collect(s.pendingOptimize, s.optimizing, s.optimized, s, "Optimize")) {
         s.hasOptimize = true;
         if (s.applyOptimize) applyOptimized(s);
-        setStatus(s, format("Optimized in %.1f s.", std::chrono::duration<double>(std::chrono::steady_clock::now() - s.optimizeStart).count()), false);
+        setStatus(s, "Optimized in " + msText(std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - s.optimizeStart).count()) + ".", false);
     }
     if (!s.running && !s.optimizing && (s.requestRun || (s.dirty && s.autoRun))) startRun(s);
 }
@@ -482,6 +499,7 @@ void runSync(AppState& s) {
     s.result = s.optimized.before;
     s.planned = s.scenario;
     s.hasResult = true;
+    judge(s);
     s.dirty = false;
     s.compare = s.optimized.compare;
     s.hasCompare = true;
@@ -528,7 +546,32 @@ template <class E> static bool enumCombo(const char* label, E* value, std::initi
     return changed;
 }
 
-static void sidebarScenario(AppState& s) {
+static void sidebarFarm(AppState& s) {
+    ImGui::TextWrapped("%s", s.scenario.name.c_str());
+    ImGui::TextDisabled("%zu crops \xC2\xB7 %zu shelves \xC2\xB7 %zu contracts", s.scenario.crops.size(), s.scenario.shelves.size(), s.scenario.contracts.size());
+    const float half = (ImGui::GetContentRegionAvail().x - ImGui::GetStyle().ItemSpacing.x) / 2;
+    if (ImGui::Button("Edit farm data", ImVec2(half, 0))) s.requestTab = TabData;
+    ImGui::SetItemTooltip("Change crops, shelves, contracts and costs by hand.");
+    ImGui::SameLine();
+    if (ImGui::Button("Start a new farm", ImVec2(half, 0))) ImGui::OpenPopup("Start a new farm");
+    ImGui::SetItemTooltip("One crop and one shelf to build on, with the sample farm's costs and limits.");
+    if (ImGui::BeginPopupModal("Start a new farm", nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
+        ImGui::TextUnformatted("Replace this farm with a new one that has one crop and one shelf?");
+        ImGui::TextDisabled("Changes you have not saved under Files are lost.");
+        if (ImGui::Button("Start a new farm")) {
+            useScenario(s, newFarm(), "");
+            s.dataSection = 0;
+            s.requestTab = TabData;
+            setStatus(s, "New farm: add crops and shelves in Farm data.", false);
+            ImGui::CloseCurrentPopup();
+        }
+        ImGui::SameLine();
+        if (ImGui::Button("Cancel")) ImGui::CloseCurrentPopup();
+        ImGui::EndPopup();
+    }
+}
+
+static void sidebarFiles(AppState& s) {
     if (s.files.empty()) {
         ImGui::TextDisabled("No farm files found.");
     } else {
@@ -541,9 +584,6 @@ static void sidebarScenario(AppState& s) {
         ImGui::SameLine();
         if (ImGui::Button("Load")) loadFile(s, (fs::path(s.dataDir) / s.files[size_t(s.fileIndex)]).string());
     }
-    ImGui::TextWrapped("%s", s.scenario.name.c_str());
-    ImGui::TextDisabled("%zu crops \xC2\xB7 %zu shelves \xC2\xB7 %zu contracts", s.scenario.crops.size(), s.scenario.shelves.size(), s.scenario.contracts.size());
-
     if (ImGui::Button("Make a sample farm...")) ImGui::OpenPopup("Make a sample farm");
     if (ImGui::BeginPopupModal("Make a sample farm", nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
         GeneratorParams& g = s.generator;
@@ -657,7 +697,11 @@ static void sidebarAlgorithms(AppState& s) {
         o.bnbNodeLimit = std::clamp<long long>(o.bnbNodeLimit, 1, 1000000000LL);
         s.dirty = true;
     }
-    if (inputDouble("Smart search: seconds", &o.bnbTimeLimitSeconds, 0.1, 600.0, "%.1f")) s.dirty = true;
+    double limitMs = 1000 * o.bnbTimeLimitSeconds;
+    if (inputDouble("Smart search: time limit (ms)", &limitMs, 100.0, 600000.0, "%.0f")) {
+        o.bnbTimeLimitSeconds = limitMs / 1000;
+        s.dirty = true;
+    }
     unsigned long long states = o.dpMaxStates;
     ImGui::InputScalar("Full table: size limit", ImGuiDataType_U64, &states);
     ImGui::SetItemTooltip("Dynamic-programming state limit.");
@@ -697,14 +741,20 @@ static void sidebarRun(AppState& s) {
             ImGui::TableNextColumn();
             ImGui::TextDisabled("%s", stage.c_str());
             ImGui::TableNextColumn();
-            ImGui::TextDisabled("%.3f s", seconds);
+            ImGui::TextDisabled("%s", msText(1000 * seconds).c_str());
         }
         ImGui::EndTable();
     }
 }
 
-static void sidebarWarnings(const AppState& s) {
-    for (const std::string& warning : s.result.warnings) {
+static std::vector<std::string> thingsToCheck(const AppState& s) {
+    std::vector<std::string> all = s.check.warnings;
+    if (s.hasResult) all.insert(all.end(), s.result.warnings.begin(), s.result.warnings.end());
+    return all;
+}
+
+static void sidebarWarnings(const std::vector<std::string>& warnings) {
+    for (const std::string& warning : warnings) {
         ImGui::Bullet();
         ImGui::SameLine();
         ImGui::TextWrapped("%s", warning.c_str());
@@ -714,7 +764,7 @@ static void sidebarWarnings(const AppState& s) {
 static void drawSidebar(AppState& s) {
     ImGui::BeginDisabled(s.optimizing);   // Optimize plans a copy; an edit now would be lost when it applies its result
     ImGui::PushItemWidth(-125.0f * s.scale);
-    if (ImGui::CollapsingHeader("Your farm", ImGuiTreeNodeFlags_DefaultOpen)) sidebarScenario(s);
+    if (ImGui::CollapsingHeader("Your farm", ImGuiTreeNodeFlags_DefaultOpen)) sidebarFarm(s);
     ImGui::Spacing();
     sidebarRun(s);
     ImGui::Spacing();
@@ -725,16 +775,80 @@ static void drawSidebar(AppState& s) {
         ImGui::TextDisabled("weeks of planting (the horizon)");
     }
     if (ImGui::CollapsingHeader("Methods", ImGuiTreeNodeFlags_DefaultOpen)) sidebarAlgorithms(s);
-    if (s.hasResult && !s.result.warnings.empty() && ImGui::CollapsingHeader(format("Things to check (%zu)", s.result.warnings.size()).c_str(), ImGuiTreeNodeFlags_DefaultOpen))
-        sidebarWarnings(s);
+    const std::vector<std::string> warnings = thingsToCheck(s);
+    if (!warnings.empty() && ImGui::CollapsingHeader(format("Things to check (%zu)###check", warnings.size()).c_str(), ImGuiTreeNodeFlags_DefaultOpen))
+        sidebarWarnings(warnings);
+    if (ImGui::CollapsingHeader("Files")) sidebarFiles(s);   // folded: the farm is made in the app; files only keep it between sessions
     ImGui::PopItemWidth();
     ImGui::EndDisabled();
 }
 
 // ---- the window (plan 14.1) -------------------------------------------------------------------------------------------
 
+static void bullets(const std::vector<std::string>& lines, size_t most) {
+    for (size_t i = 0; i < lines.size() && i < most; ++i) {
+        ImGui::Bullet();
+        ImGui::SameLine();
+        ImGui::TextWrapped("%s", lines[i].c_str());
+    }
+    if (lines.size() > most) ImGui::TextDisabled("and %zu more (see Things to check on the left)", lines.size() - most);
+}
+
+static void verdictText(const AppState& s, size_t mostWarnings) {
+    pushBold(ImGui::GetStyle().FontSizeBase * 1.15f);
+    ImGui::TextColored(ImGui::ColorConvertU32ToFloat4(theme().critical), "With the current constraints, this plan is not applicable.");
+    popBold();
+    ImGui::TextUnformatted("Find something else to do: farming is not for you. (Or change the farm data below and try again.)");
+    ImGui::Spacing();
+    ImGui::TextDisabled("Why");
+    bullets(s.check.reasons, 10);
+    if (!s.check.warnings.empty()) {
+        ImGui::Spacing();
+        ImGui::TextDisabled("Settings that look wrong");
+        bullets(s.check.warnings, mostWarnings);
+    }
+}
+
+// What every tab but Farm data shows while the plan does not pay: the verdict, not the plan's numbers.
+static void drawNotWorkable(AppState& s) {
+    if (beginCard("##notworkable")) {
+        verdictText(s, 50);
+        ImGui::Spacing();
+        if (ImGui::Button("Change farm data")) s.requestTab = TabData;
+    }
+    endCard();
+}
+
+static void drawVerdictPopup(AppState& s) {
+    if (s.showVerdict) {
+        ImGui::OpenPopup("This plan does not work");
+        s.showVerdict = false;
+    }
+    ImGui::SetNextWindowSize(ImVec2(620 * s.scale, 0));
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, ImGui::GetStyle().PopupRounding);   // a modal takes WindowRounding, which the main window keeps square
+    const bool open = ImGui::BeginPopupModal("This plan does not work", nullptr, ImGuiWindowFlags_AlwaysAutoResize);
+    ImGui::PopStyleVar();
+    if (!open) return;
+    verdictText(s, 6);
+    ImGui::Spacing();
+    if (ImGui::Button("Change farm data")) {
+        s.requestTab = TabData;
+        ImGui::CloseCurrentPopup();
+    }
+    ImGui::SameLine();
+    if (ImGui::Button("Close")) ImGui::CloseCurrentPopup();
+    ImGui::EndPopup();
+}
+
 static void drawTab(AppState& s, int tab) {
     ImGui::BeginChild("##content", ImVec2(0, 0));
+    ImGui::PushID(tab);   // each tab its own IDs, so one tab's card rows never size another's
+    if (!s.check.workable && tab != TabData && !s.running && !s.optimizing) {
+        drawNotWorkable(s);
+        ImGui::PopID();
+        ImGui::EndChild();
+        return;
+    }
     switch (tab) {
         case TabOverview: drawOverview(s); break;
         case TabFarm: drawFarm(s); break;
@@ -745,6 +859,7 @@ static void drawTab(AppState& s, int tab) {
         case TabCompare: drawCompare(s); break;
         default: drawData(s); break;
     }
+    ImGui::PopID();
     ImGui::EndChild();
 }
 
@@ -772,8 +887,9 @@ static void drawHeader(AppState& s) {
     ImU32 dot = t.good;
     if (s.optimizing) state = "Optimizing...", dot = t.warning;
     else if (s.running) state = "Working out the plan...", dot = t.warning;
+    else if (!s.check.workable) state = "This plan does not pay", dot = t.critical;
     else if (s.statusIsError) state = "Something needs a look (left panel)", dot = t.critical;
-    else if (s.hasResult) state = format("Plan ready in %.2f s", s.result.totalSeconds);
+    else if (s.hasResult) state = "Plan ready in " + msText(1000 * s.result.totalSeconds);
     else state = "No plan yet", dot = t.grey;
     const float chipW = ImGui::CalcTextSize(state.c_str()).x + 20 + line * 0.64f + 6;
     const float toggleW = line * 1.8f + 8 + ImGui::CalcTextSize("Show details").x;
@@ -819,6 +935,7 @@ void drawApp(AppState& s) {
         drawTab(s, s.tab);
         ImGui::PopStyleVar(3);
     }
+    drawVerdictPopup(s);
     ImGui::End();
     if (figure) ImGui::PopStyleVar();
 }

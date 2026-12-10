@@ -6,6 +6,8 @@
 #include <algorithm>
 #include <cmath>
 #include <filesystem>
+#include <unordered_map>
+#include <vector>
 
 #include "implot.h"
 
@@ -112,11 +114,48 @@ void popBold() { ImGui::PopFont(); }
 
 // ---- widgets ----------------------------------------------------------------------------------------------------------
 
+// One gap between the sections of a tab: a card or a heading on a new line, below something, gets it on top of the item spacing.
+// Beside another card (SameLine puts the cursor level with the last item) or at the top of the page it gets none.
+static void sectionGap() {
+    const bool top = ImGui::GetCursorPos().y <= ImGui::GetCursorStartPos().y + 0.5f;
+    const bool newLine = ImGui::GetCursorScreenPos().y > ImGui::GetItemRectMin().y + 0.5f;
+    if (!top && newLine) ImGui::Dummy(ImVec2(0, ImGui::GetStyle().ItemSpacing.y));
+}
+
+void sectionTitle(const char* text) {
+    sectionGap();
+    ImGui::SeparatorText(text);
+}
+
+// Cards side by side on one row are drawn as tall as the tallest of them. A card's height is only known once it is drawn, so each
+// frame measures every card's content and the next frame sizes the row by it; a card alone on its row keeps sizing itself.
+namespace {
+struct CardRow { float height = 0; int cards = 0; };
+std::unordered_map<ImGuiID, CardRow> lastRows, rows;   // the row heights measured last frame, and this frame's so far
+int rowsFrame = -1;
+struct OpenCard { ImGuiID row; bool visible; };
+std::vector<OpenCard> openCards;                        // cards inside cards nest
+}  // namespace
+
 bool beginCard(const char* id, float width, const char* title, const char* subtitle) {
+    sectionGap();
+    if (rowsFrame != ImGui::GetFrameCount()) {
+        rowsFrame = ImGui::GetFrameCount();
+        lastRows.swap(rows);
+        rows.clear();
+    }
+    ImGui::PushID(int(std::lround(ImGui::GetCursorPosY())));   // window-local, so scrolling keeps the key
+    const ImGuiID row = ImGui::GetID("##cardrow");
+    ImGui::PopID();
+    ++rows[row].cards;
+    const auto last = lastRows.find(row);
+    const float height = last != lastRows.end() && last->second.cards > 1 ? last->second.height : 0;
     ImGui::PushStyleColor(ImGuiCol_ChildBg, theme().card);
     ImGui::PushStyleColor(ImGuiCol_Border, theme().border);
-    const bool open = ImGui::BeginChild(id, ImVec2(width, 0), ImGuiChildFlags_Borders | ImGuiChildFlags_AutoResizeY | ImGuiChildFlags_AlwaysUseWindowPadding,
+    const bool open = ImGui::BeginChild(id, ImVec2(width, height),
+                                        ImGuiChildFlags_Borders | ImGuiChildFlags_AlwaysUseWindowPadding | (height > 0 ? 0 : ImGuiChildFlags_AutoResizeY),
                                         ImGuiWindowFlags_NoScrollbar);
+    openCards.push_back({row, open});
     ImGui::PopStyleColor(2);
     if (title) {
         pushBold(ImGui::GetStyle().FontSizeBase * 1.12f);
@@ -128,7 +167,18 @@ bool beginCard(const char* id, float width, const char* title, const char* subti
     return open;
 }
 
-void endCard() { ImGui::EndChild(); }
+void endCard() {
+    const OpenCard card = openCards.back();
+    openCards.pop_back();
+    CardRow& row = rows[card.row];
+    if (card.visible) {   // the content's own height, whatever height the card was given
+        const ImGuiStyle& style = ImGui::GetStyle();
+        row.height = std::max(row.height, ImGui::GetCursorPosY() - style.ItemSpacing.y + style.WindowPadding.y);
+    } else if (const auto last = lastRows.find(card.row); last != lastRows.end()) {   // clipped: nothing was laid out, keep last frame's
+        row.height = std::max(row.height, last->second.height);
+    }
+    ImGui::EndChild();
+}
 
 void chip(const std::string& text, ImU32 dot, ImU32 fill) {
     const Theme& t = theme();

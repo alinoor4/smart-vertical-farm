@@ -64,6 +64,8 @@ struct AppState {
     PlanResult result;
     Scenario planned;
     bool hasResult = false;
+    FarmCheck check;                             // whether the plan pays; when it does not, the tabs show why instead of the plan
+    bool showVerdict = false;                    // open the "farming is not for you" popup on the next frame
     CompareTable compare;
     bool hasCompare = false;
     std::vector<PackerRow> packers;
@@ -115,6 +117,8 @@ struct AppState {
     int tab = TabOverview;                       // the tab on show
     int requestTab = -1;                         // a tab to select on the next frame
     int forecastCrop = 0;
+    int dataSection = 0;                         // Farm data: crops, shelves, contracts, rules or settings
+    int dataRow[4] = {0, 0, 0, 0};               // the row selected in each list of Farm data
 };
 
 // The options the app starts with: the genetic packer, because that combination gives the best plan.
@@ -161,6 +165,7 @@ ImU32 textColourOn(ImU32 fill);                  // black or white, by the lumin
 ImU32 darker(ImU32 colour, float factor = 0.6f);
 std::string format(const char* fmt, ...);        // printf into a std::string
 std::string thousands(double value, int decimals);   // 1234567.5 as "1,234,567.5"
+std::string msText(double ms);                   // a time in milliseconds: "0.42 ms", "12.5 ms", "1,234 ms"
 void rightText(const std::string& text);         // text flush right in the current table cell
 void dimWrapped(const std::string& text);        // wrapped text in the disabled colour
 void cropLabel(int cropId, const std::string& name, bool dim);   // a square in the crop's colour, then its name
@@ -186,9 +191,6 @@ struct FarmWeek {
 };
 std::vector<FarmWeek> farmWeeks(const Scenario& planned, const PlanResult& result);   // weeks 0 .. horizon + longest cycle - 1
 
-// Running cost of one tray for one growing week, PKR: the knapsack's formula (plan 9.3).
-double trayWeekCost(const Crop& crop, const Resources& unitCost);
-
 // ---- look (ui_style.cpp) ----------------------------------------------------------------------------------------------
 
 struct Theme {
@@ -203,6 +205,7 @@ void pushBold(float size = 0);                   // the semibold font (or the no
 void popBold();
 
 bool beginCard(const char* id, float width = 0, const char* title = nullptr, const char* subtitle = nullptr);   // always call endCard
+void sectionTitle(const char* text);             // a section heading (SeparatorText) with the same gap above it as a card
 void endCard();
 // A tile: a muted label, a big value, a line of detail, and an optional chip (delta > 0 better, < 0 worse, 0 none).
 void statTile(const char* id, float width, const char* label, const std::string& value, const std::string& detail, int delta = 0,
